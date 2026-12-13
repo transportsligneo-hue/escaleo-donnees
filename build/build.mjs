@@ -398,8 +398,16 @@ const main = async () => {
   }
   log('Liste des jeux de données…');
   const all = await (await fetch('https://transport.data.gouv.fr/api/datasets', { headers: UA })).json();
+  // noms commerciaux des réseaux (Fil Bleu, TCL, Rémi…) et repérage des agrégats et lignes scolaires
+  const OFFRES = new Map();
+  try {
+    const { readFileSync } = await import('node:fs');
+    const txt = readFileSync(new URL('./offres.csv', import.meta.url), 'utf8');
+    table(txt, (g) => OFFRES.set(g('dataset_id'), { offer: g('offer_names'), agg: g('is_agregat') === 'true', sco: g('is_scolaire') === 'true' }));
+    log(OFFRES.size, 'noms commerciaux');
+  } catch (e) { log('noms commerciaux indisponibles', e.message); }
   const isIdfm = (d) => /le-de-france mobilit|IDFM/i.test((d.publisher && d.publisher.name || '') + ' ' + (d.title || ''));
-  const transit = all.filter((d) => d.type === 'public-transit' && !/agr[ée]gat|aggregat/i.test(d.title || '') && !isIdfm(d));
+  const transit = all.filter((d) => d.type === 'public-transit' && !/agr[ée]gat|aggregat/i.test(d.title || '') && !isIdfm(d) && !(OFFRES.get(d.id) || {}).agg);
   log(transit.length, 'jeux de transport public');
   const grid = {}, nets = [];
   let ok = 0, ko = 0, total = 0;
@@ -419,7 +427,7 @@ const main = async () => {
         const st = await buildNetwork(key, buf, d, grid);
         total += st.rows; ok++;
         nets.push({
-          key, name: d.title, area: d.covered_area && (d.covered_area.name || d.covered_area.type) || '', publisher: d.publisher && d.publisher.name || '',
+          key, name: d.title, offer: ((OFFRES.get(d.id) || {}).offer || '').includes(',') ? '' : (OFFRES.get(d.id) || {}).offer || '', scolaire: !!(OFFRES.get(d.id) || {}).sco, area: d.covered_area && (d.covered_area.name || d.covered_area.type) || '', publisher: d.publisher && d.publisher.name || '',
           licence: d.licence || '', page: d.page_url || '', resource: r.title || '', rt: rt.map((x) => x.url), rtTitles: rt.map((x) => x.title),
           ...st,
         });
