@@ -178,6 +178,55 @@ async function buildNetwork(key, buf, info, grid) {
   return { stops: keptStops.length, routes: routes.length, trips: tout.length, pats: pats.length, rows, bbox: [lo0, la0, lo1, la1], tz };
 }
 
+// ---------- Île-de-France : arrêts et lignes (le temps réel vient de l'API PRIM) ----------
+function csvAuto(str) {
+  const first = str.slice(0, str.indexOf('\n'));
+  const sep = (first.match(/;/g) || []).length > (first.match(/,/g) || []).length ? ';' : ',';
+  const rows = [];
+  let head = null;
+  for (let line of str.split('\n')) {
+    line = line.replace(/\r$/, '');
+    if (!line) continue;
+    const r = sep === ',' ? splitRow(line) : (() => { const o = []; let f = '', q = false; for (let i = 0; i < line.length; i++) { const c = line[i]; if (q) { if (c === '"') { if (line[i + 1] === '"') { f += '"'; i++; } else q = false; } else f += c; } else if (c === '"') q = true; else if (c === ';') { o.push(f); f = ''; } else f += c; } o.push(f); return o; })();
+    if (!head) { head = r.map((h) => h.trim().replace(/^﻿/, '').toLowerCase()); continue; }
+    const o = {}; head.forEach((h, i) => (o[h] = (r[i] || '').trim())); rows.push(o);
+  }
+  log('colonnes :', head && head.join(' | '));
+  return rows;
+}
+const pick = (o, ...names) => { for (const n of names) if (o[n] !== undefined && o[n] !== '') return o[n]; return ''; };
+async function buildIdfm(grid) {
+  const base = 'https://data.iledefrance-mobilites.fr/api/explore/v2.1/catalog/datasets/';
+  const get = async (ds) => { const r = await fetch(base + ds + '/exports/csv?delimiter=%3B', { headers: UA, signal: AbortSignal.timeout(300000) }); if (!r.ok) throw new Error(ds + ' HTTP ' + r.status); return csvAuto(await r.text()); };
+  const lines = {};
+  for (const l of await get('referentiel-des-lignes')) {
+    const id = pick(l, 'id_line', 'idline'); if (!id) continue;
+    const m = (pick(l, 'transportmode') || '').toLowerCase();
+    lines[id] = [pick(l, 'shortname_line', 'name_line') || id, (pick(l, 'colourweb_hexa') || '').replace('#', ''), (pick(l, 'textcolourweb_hexa') || '').replace('#', ''),
+      { metro: 1, rail: 2, tram: 0, bus: 3, funicular: 7, cableway: 6, water: 4 }[m] ?? 3, pick(l, 'name_line')];
+  }
+  const stops = new Map();
+  for (const a of await get('arrets-lignes')) {
+    const sid = pick(a, 'stop_id'), lat = +pick(a, 'stop_lat'), lon = +(pick(a, 'stop_lon', 'stop_long'));
+    let la = lat, lo = lon;
+    if ((!la || !lo) && a.pointgeo) { const [x, y] = a.pointgeo.split(',').map(Number); la = x; lo = y; }
+    if (!sid || !la || !lo) continue;
+    const s = stops.get(sid) || { name: pick(a, 'stop_name'), la, lo, l: new Set() };
+    const rid = pick(a, 'route_id', 'id').replace(/^IDFM:/, ''); if (rid) s.l.add(rid);
+    stops.set(sid, s);
+  }
+  if (!stops.size) throw new Error('aucun arrêt lu');
+  const list = [];
+  for (const [sid, s] of stops) {
+    const k = Math.floor(s.la * 10) + '_' + Math.floor(s.lo * 10);
+    (grid[k] = grid[k] || []).push(['idfm', sid.replace(/^IDFM:/, ''), s.name, +s.la.toFixed(5), +s.lo.toFixed(5)]);
+    list.push([sid.replace(/^IDFM:/, ''), [...s.l]]);
+  }
+  mkdirSync(`${OUT}/n/idfm`, { recursive: true });
+  writeFileSync(`${OUT}/n/idfm/lines.json.gz`, gzipSync(JSON.stringify({ lines, stops: list })));
+  return { key: 'idfm', name: 'Île-de-France Mobilités', area: 'Île-de-France', publisher: 'Île-de-France Mobilités', licence: 'odc-odbl', rt: [], prim: true, stops: stops.size, routes: Object.keys(lines).length };
+}
+
 // ---------- programme ----------
 const main = async () => {
   rmSync(OUT, { recursive: true, force: true });
@@ -190,7 +239,8 @@ const main = async () => {
   }
   log('Liste des jeux de données…');
   const all = await (await fetch('https://transport.data.gouv.fr/api/datasets', { headers: UA })).json();
-  const transit = all.filter((d) => d.type === 'public-transit' && !/agr[ée]gat|aggregat/i.test(d.title || ''));
+  const isIdfm = (d) => /le-de-france mobilit|IDFM/i.test((d.publisher && d.publisher.name || '') + ' ' + (d.title || ''));
+  const transit = all.filter((d) => d.type === 'public-transit' && !/agr[ée]gat|aggregat/i.test(d.title || '') && !isIdfm(d));
   log(transit.length, 'jeux de transport public');
   const grid = {}, nets = [];
   let ok = 0, ko = 0, total = 0;
@@ -221,6 +271,7 @@ const main = async () => {
       }
     }
   }
+  try { const n = await buildIdfm(grid); nets.push(n); log('OK idfm', n.stops, 'arrêts'); } catch (e) { log('KO idfm ·', e.message); }
   for (const [k, v] of Object.entries(grid)) writeFileSync(`${OUT}/g/${k}.json`, JSON.stringify(v));
   writeFileSync(`${OUT}/networks.json`, JSON.stringify({ built: new Date().toISOString(), source: 'transport.data.gouv.fr', networks: nets }));
   log(`Terminé : ${ok} réseaux, ${ko} en échec, ${total} horaires, ${Object.keys(grid).length} carreaux`);
