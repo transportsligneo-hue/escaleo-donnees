@@ -1,0 +1,39 @@
+name: Horaires de France
+on:
+  push:
+    branches: [main]
+    paths: ['build/**', '.github/workflows/**']
+  schedule:
+    - cron: '17 1 * * *'   # chaque nuit
+  workflow_dispatch:
+    inputs:
+      only:
+        description: 'Filtre optionnel (nom de réseau, pour tester)'
+        required: false
+permissions:
+  contents: write
+concurrency: build-data
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Préparer les horaires
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
+          ONLY: ${{ github.event.inputs.only }}
+        run: node build/build.mjs
+      - name: Publier sur la branche data
+        run: |
+          cd out
+          echo "Données générées automatiquement depuis transport.data.gouv.fr. Voir networks.json pour les licences et éditeurs de chaque réseau." > README.md
+          git init -q -b data
+          git config user.name "escaleo-bot"
+          git config user.email "escaleo-bot@users.noreply.github.com"
+          git add -A
+          git commit -qm "Horaires du $(date -u +%Y-%m-%d)"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" data

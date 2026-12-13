@@ -1,0 +1,226 @@
+// Escaleo – préparation nationale des horaires de transport (GTFS), exécutée chaque nuit par GitHub Actions.
+// Source : Point d'accès national transport.data.gouv.fr (tous les réseaux urbains, interurbains, régionaux et ferroviaires).
+// Sortie (dossier out/) :
+//   networks.json             liste des réseaux (nom, zone, temps réel, licence, éditeur)
+//   n/<réseau>/net.json.gz    lignes, arrêts, parcours (arrêts + temps), courses, calendrier
+//   g/<lat>_<lon>.json        arrêts de France par carreau de 0,1° pour retrouver les arrêts proches
+import { inflateRawSync, createInflateRaw, gzipSync } from 'node:zlib';
+import { writeFileSync, mkdirSync, rmSync } from 'node:fs';
+import { Readable } from 'node:stream';
+
+const OUT = process.env.OUT || 'out';
+const MAX_ZIP = Number(process.env.MAX_ZIP_MB || 200) * 1e6;
+const ONLY = process.env.ONLY ? new RegExp(process.env.ONLY, 'i') : null; // pour tester un seul réseau
+const UA = { 'User-Agent': 'Escaleo-donnees/1.0 (+https://github.com/transportsligneo-hue/escaleo-donnees)' };
+const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
+
+// ---------- zip ----------
+function entries(buf) {
+  let eocd = buf.length - 22;
+  while (eocd >= 0 && buf.readUInt32LE(eocd) !== 0x06054b50) eocd--;
+  if (eocd < 0) throw new Error('zip invalide');
+  let count = buf.readUInt16LE(eocd + 10), p = buf.readUInt32LE(eocd + 16);
+  // zip64 : on lit tout de même le répertoire central si présent
+  const out = {};
+  for (let i = 0; i < count && p + 46 <= buf.length && buf.readUInt32LE(p) === 0x02014b50; i++) {
+    const method = buf.readUInt16LE(p + 10), csize = buf.readUInt32LE(p + 20);
+    const nlen = buf.readUInt16LE(p + 28), elen = buf.readUInt16LE(p + 30), clen = buf.readUInt16LE(p + 32);
+    const local = buf.readUInt32LE(p + 42);
+    const name = buf.toString('utf8', p + 46, p + 46 + nlen).split('/').pop().toLowerCase();
+    const lnl = buf.readUInt16LE(local + 26), lel = buf.readUInt16LE(local + 28);
+    out[name] = { method, data: buf.subarray(local + 30 + lnl + lel, local + 30 + lnl + lel + csize) };
+    p += 46 + nlen + elen + clen;
+  }
+  return out;
+}
+const text = (e) => (e ? (e.method === 8 ? inflateRawSync(e.data) : e.data).toString('utf8').replace(/^﻿/, '') : '');
+
+// ---------- CSV ----------
+function splitRow(line) {
+  if (line.indexOf('"') < 0) return line.split(',');
+  const r = []; let f = '', q = false;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (q) { if (c === '"') { if (line[i + 1] === '"') { f += '"'; i++; } else q = false; } else f += c; }
+    else if (c === '"') q = true; else if (c === ',') { r.push(f); f = ''; } else f += c;
+  }
+  r.push(f); return r;
+}
+function table(str, cb) {
+  let head = null;
+  for (let line of str.split('\n')) {
+    line = line.replace(/\r$/, '');
+    if (!line) continue;
+    const r = splitRow(line);
+    if (!head) { head = {}; r.forEach((h, i) => (head[h.trim().replace(/^﻿/, '')] = i)); continue; }
+    cb((k) => (head[k] !== undefined && r[head[k]] !== undefined ? r[head[k]].trim() : ''));
+  }
+}
+// grand fichier (stop_times) lu en flux, sans tout décompresser en mémoire
+async function tableStream(e, cb) {
+  if (!e) return;
+  const src = e.method === 8 ? Readable.from([e.data]).pipe(createInflateRaw()) : Readable.from([e.data]);
+  let rest = '', head = null;
+  const handle = (line) => {
+    line = line.replace(/\r$/, '');
+    if (!line) return;
+    const r = splitRow(line);
+    if (!head) { head = {}; r.forEach((h, i) => (head[h.trim().replace(/^﻿/, '')] = i)); return; }
+    cb(r, head);
+  };
+  for await (const chunk of src) {
+    const s = rest + chunk.toString('utf8');
+    const lines = s.split('\n');
+    rest = lines.pop();
+    for (const l of lines) handle(l);
+  }
+  if (rest) handle(rest);
+}
+const sec = (t) => { if (!t) return null; const [h, m, s] = t.split(':').map(Number); return h * 3600 + m * 60 + (s || 0); };
+
+// ---------- un réseau ----------
+async function buildNetwork(key, buf, info, grid) {
+  const f = entries(buf);
+  if (!f['stops.txt'] || !f['stop_times.txt'] || !f['trips.txt']) throw new Error('GTFS incomplet');
+  let tz = 'Europe/Paris';
+  table(text(f['agency.txt']), (g) => { if (g('agency_timezone')) tz = g('agency_timezone'); });
+
+  const stopIdx = new Map(), stops = [];
+  table(text(f['stops.txt']), (g) => {
+    const lt = g('location_type') || '0';
+    if (lt !== '0') return;
+    const la = +g('stop_lat'), lo = +g('stop_lon');
+    if (!la || !lo) return;
+    stopIdx.set(g('stop_id'), stops.length);
+    stops.push([g('stop_id'), g('stop_name'), +la.toFixed(5), +lo.toFixed(5)]);
+  });
+  const routeIdx = new Map(), routes = [];
+  table(text(f['routes.txt']), (g) => {
+    routeIdx.set(g('route_id'), routes.length);
+    const c = (g('route_color') || '').replace('#', ''), t = (g('route_text_color') || '').replace('#', '');
+    routes.push([g('route_short_name') || g('route_long_name') || '?', g('route_long_name'), /^[0-9a-f]{6}$/i.test(c) ? c : '', /^[0-9a-f]{6}$/i.test(t) ? t : '', +g('route_type') || 3]);
+  });
+  const hsIdx = new Map(), hs = [];
+  const H = (s) => { let i = hsIdx.get(s); if (i === undefined) { i = hs.length; hsIdx.set(s, i); hs.push(s); } return i; };
+  const svcIdx = new Map(), svcs = [];
+  const S = (s) => { let i = svcIdx.get(s); if (i === undefined) { i = svcs.length; svcIdx.set(s, i); svcs.push(s); } return i; };
+  const tripIdx = new Map(), trips = [];
+  table(text(f['trips.txt']), (g) => {
+    const r = routeIdx.get(g('route_id'));
+    if (r === undefined) return;
+    tripIdx.set(g('trip_id'), trips.length);
+    trips.push({ r, h: H(g('trip_headsign')), s: S(g('service_id')), id: g('trip_id'), st: [] });
+  });
+
+  // calendrier : on ne garde que la fenêtre utile (J-2 à J+75)
+  const now = new Date(), ymd = (d) => d.toISOString().slice(0, 10).replace(/-/g, '');
+  const lo = ymd(new Date(now - 2 * 864e5)), hi = ymd(new Date(+now + 75 * 864e5));
+  const week = {}, dates = {};
+  table(text(f['calendar.txt']), (g) => {
+    const i = svcIdx.get(g('service_id')); if (i === undefined) return;
+    if (g('end_date') < lo || g('start_date') > hi) return;
+    week[i] = [['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'].map((d) => +g(d)).join(''), g('start_date'), g('end_date')];
+  });
+  table(text(f['calendar_dates.txt']), (g) => {
+    const i = svcIdx.get(g('service_id')), d = g('date'); if (i === undefined || d < lo || d > hi) return;
+    (dates[d] = dates[d] || {})[i] = +g('exception_type');
+  });
+
+  // horaires : regroupés par course
+  let rows = 0;
+  await tableStream(f['stop_times.txt'], (r, h) => {
+    const t = tripIdx.get(r[h.trip_id]); if (t === undefined) return;
+    const si = stopIdx.get(r[h.stop_id]); if (si === undefined) return;
+    const dep = sec(r[h.departure_time]) ?? sec(r[h.arrival_time]);
+    const seq = +r[h.stop_sequence];
+    trips[t].st.push(seq, si, dep === null ? -1 : dep);
+    rows++;
+  });
+
+  // parcours : même suite d'arrêts et mêmes temps de parcours (relatifs au départ)
+  const patKey = new Map(), pats = [], tout = [], used = new Set();
+  for (const tr of trips) {
+    const a = tr.st; if (a.length < 6) continue;
+    const n = a.length / 3, ord = [...Array(n).keys()].sort((x, y) => a[x * 3] - a[y * 3]);
+    const ids = ord.map((i) => a[i * 3 + 1]);
+    let times = ord.map((i) => a[i * 3 + 2]);
+    // heures manquantes : interpolées
+    for (let i = 0; i < times.length; i++) if (times[i] < 0) {
+      let p = i - 1; while (p >= 0 && times[p] < 0) p--;
+      let q = i + 1; while (q < times.length && times[q] < 0) q++;
+      times[i] = p >= 0 && q < times.length ? Math.round(times[p] + (times[q] - times[p]) * (i - p) / (q - p)) : p >= 0 ? times[p] : q < times.length ? times[q] : 0;
+    }
+    const t0 = times[0], off = times.map((x) => x - t0);
+    const k = tr.r + '|' + ids.join(',') + '|' + off.join(',');
+    let pi = patKey.get(k);
+    if (pi === undefined) { pi = pats.length; patKey.set(k, pi); pats.push([tr.r, ids, off]); }
+    tout.push([pi, t0, tr.s, tr.h, tr.id]);
+    ids.forEach((i) => used.add(i));
+    tr.st = null;
+  }
+  if (!tout.length) throw new Error('aucune course');
+  // on ne garde que les arrêts desservis, renumérotés
+  const remap = new Map(), keptStops = [];
+  stops.forEach((s, i) => { if (used.has(i)) { remap.set(i, keptStops.length); keptStops.push(s); } });
+  for (const p of pats) p[1] = p[1].map((i) => remap.get(i));
+  tout.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+
+  mkdirSync(`${OUT}/n/${key}`, { recursive: true });
+  const gz = gzipSync(JSON.stringify({ v: 1, tz, routes, stops: keptStops, pats, trips: tout, hs, cal: { w: week, d: dates } }), { level: 9 });
+  if (gz.length > 95e6) throw new Error(`données trop grosses pour GitHub (${Math.round(gz.length / 1e6)} Mo compressés)`);
+  writeFileSync(`${OUT}/n/${key}/net.json.gz`, gz);
+  let la0 = 90, la1 = -90, lo0 = 180, lo1 = -180;
+  keptStops.forEach((s, i) => {
+    const k = Math.floor(s[2] * 10) + '_' + Math.floor(s[3] * 10);
+    (grid[k] = grid[k] || []).push([key, i, s[1], s[2], s[3]]);
+    la0 = Math.min(la0, s[2]); la1 = Math.max(la1, s[2]); lo0 = Math.min(lo0, s[3]); lo1 = Math.max(lo1, s[3]);
+  });
+  return { stops: keptStops.length, routes: routes.length, trips: tout.length, pats: pats.length, rows, bbox: [lo0, la0, lo1, la1], tz };
+}
+
+// ---------- programme ----------
+const main = async () => {
+  rmSync(OUT, { recursive: true, force: true });
+  mkdirSync(`${OUT}/g`, { recursive: true });
+  if (process.env.TEST_ZIP) { // essai local sur un fichier GTFS
+    const grid = {}; const { readFileSync } = await import('node:fs');
+    log(await buildNetwork('test-0', readFileSync(process.env.TEST_ZIP), {}, grid)); log(Object.keys(grid).length, 'carreaux'); return;
+  }
+  log('Liste des jeux de données…');
+  const all = await (await fetch('https://transport.data.gouv.fr/api/datasets', { headers: UA })).json();
+  const transit = all.filter((d) => d.type === 'public-transit' && !/agr[ée]gat|aggregat/i.test(d.title || ''));
+  log(transit.length, 'jeux de transport public');
+  const grid = {}, nets = [];
+  let ok = 0, ko = 0, total = 0;
+  for (const d of transit) {
+    if (ONLY && !ONLY.test(d.title + ' ' + d.slug)) continue;
+    const gtfs = (d.resources || []).filter((r) => (r.format || '').toUpperCase() === 'GTFS' && r.is_available !== false && r.type !== 'documentation');
+    const rt = (d.resources || []).filter((r) => (r.format || '').toLowerCase() === 'gtfs-rt' && r.is_available !== false).map((r) => ({ url: r.url || r.original_url, title: r.title || '' }));
+    for (let i = 0; i < gtfs.length; i++) {
+      const r = gtfs[i], key = `${d.id}-${i}`;
+      try {
+        const res = await fetch(r.url || r.original_url, { headers: UA, redirect: 'follow', signal: AbortSignal.timeout(180000) });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const len = +res.headers.get('content-length') || 0;
+        if (len > MAX_ZIP) throw new Error(`trop gros (${Math.round(len / 1e6)} Mo)`);
+        const buf = Buffer.from(await res.arrayBuffer());
+        if (buf.length > MAX_ZIP) throw new Error(`trop gros (${Math.round(buf.length / 1e6)} Mo)`);
+        const st = await buildNetwork(key, buf, d, grid);
+        total += st.rows; ok++;
+        nets.push({
+          key, name: d.title, area: d.covered_area && (d.covered_area.name || d.covered_area.type) || '', publisher: d.publisher && d.publisher.name || '',
+          licence: d.licence || '', page: d.page_url || '', resource: r.title || '', rt: rt.map((x) => x.url), rtTitles: rt.map((x) => x.title),
+          ...st,
+        });
+        log('OK', key, d.title, '·', st.stops, 'arrêts', st.trips, 'courses', st.rows, 'horaires');
+      } catch (e) {
+        ko++;
+        log('KO', key, d.title, '·', e.message);
+      }
+    }
+  }
+  for (const [k, v] of Object.entries(grid)) writeFileSync(`${OUT}/g/${k}.json`, JSON.stringify(v));
+  writeFileSync(`${OUT}/networks.json`, JSON.stringify({ built: new Date().toISOString(), source: 'transport.data.gouv.fr', networks: nets }));
+  log(`Terminé : ${ok} réseaux, ${ko} en échec, ${total} horaires, ${Object.keys(grid).length} carreaux`);
+};
+main().catch((e) => { console.error(e); process.exit(1); });
