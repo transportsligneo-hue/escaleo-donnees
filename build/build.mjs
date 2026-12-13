@@ -98,7 +98,7 @@ async function buildNetwork(key, buf, info, grid) {
   table(text(f['routes.txt']), (g) => {
     routeIdx.set(g('route_id'), routes.length);
     const c = (g('route_color') || '').replace('#', ''), t = (g('route_text_color') || '').replace('#', '');
-    routes.push([g('route_short_name') || g('route_long_name') || '?', g('route_long_name'), /^[0-9a-f]{6}$/i.test(c) ? c : '', /^[0-9a-f]{6}$/i.test(t) ? t : '', +g('route_type') || 3]);
+    routes.push([g('route_short_name') || g('route_long_name') || '?', g('route_long_name'), /^[0-9a-f]{6}$/i.test(c) ? c : '', /^[0-9a-f]{6}$/i.test(t) ? t : '', g('route_type') === '' ? 3 : +g('route_type')]);
   });
   const hsIdx = new Map(), hs = [];
   const H = (s) => { let i = hsIdx.get(s); if (i === undefined) { i = hs.length; hsIdx.set(s, i); hs.push(s); } return i; };
@@ -184,7 +184,9 @@ const main = async () => {
   mkdirSync(`${OUT}/g`, { recursive: true });
   if (process.env.TEST_ZIP) { // essai local sur un fichier GTFS
     const grid = {}; const { readFileSync } = await import('node:fs');
-    log(await buildNetwork('test-0', readFileSync(process.env.TEST_ZIP), {}, grid)); log(Object.keys(grid).length, 'carreaux'); return;
+    const st = await buildNetwork('test-0', readFileSync(process.env.TEST_ZIP), {}, grid); log(st);
+    for (const [k, v] of Object.entries(grid)) writeFileSync(`${OUT}/g/${k}.json`, JSON.stringify(v));
+    writeFileSync(`${OUT}/networks.json`, JSON.stringify({ networks: [{ key: 'test-0', name: 'Réseau urbain Essai', publisher: 'Essai', rt: [], ...st }] })); return;
   }
   log('Liste des jeux de données…');
   const all = await (await fetch('https://transport.data.gouv.fr/api/datasets', { headers: UA })).json();
