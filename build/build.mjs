@@ -78,6 +78,21 @@ async function tableStream(e, cb) {
 }
 const sec = (t) => { if (!t) return null; const [h, m, s] = t.split(':').map(Number); return h * 3600 + m * 60 + (s || 0); };
 
+// Douglas-Peucker (tolérance en mètres) pour alléger les tracés
+function simplify(pts, tol) {
+  if (pts.length < 3) return pts;
+  const la0 = pts[0][1], X = (p) => [p[0] * 111320 * Math.cos(la0 * Math.PI / 180), p[1] * 110540];
+  const P = pts.map(X), keep = new Uint8Array(pts.length); keep[0] = keep[pts.length - 1] = 1;
+  const st = [[0, pts.length - 1]];
+  while (st.length) {
+    const [a, b] = st.pop(); let md = 0, mi = -1;
+    const [ax, ay] = P[a], [bx, by] = P[b], L = Math.hypot(bx - ax, by - ay) || 1;
+    for (let i = a + 1; i < b; i++) { const d = Math.abs((bx - ax) * (ay - P[i][1]) - (ax - P[i][0]) * (by - ay)) / L; if (d > md) { md = d; mi = i; } }
+    if (md > tol) { keep[mi] = 1; st.push([a, mi], [mi, b]); }
+  }
+  return pts.filter((_, i) => keep[i]);
+}
+
 // ---------- un réseau ----------
 async function buildNetwork(key, buf, info, grid) {
   const f = entries(buf);
@@ -109,7 +124,7 @@ async function buildNetwork(key, buf, info, grid) {
     const r = routeIdx.get(g('route_id'));
     if (r === undefined) return;
     tripIdx.set(g('trip_id'), trips.length);
-    trips.push({ r, h: H(g('trip_headsign')), s: S(g('service_id')), id: g('trip_id'), st: [] });
+    trips.push({ r, h: H(g('trip_headsign')), s: S(g('service_id')), id: g('trip_id'), sh: g('shape_id'), st: [] });
   });
 
   // calendrier : on ne garde que la fenêtre utile (J-2 à J+75)
@@ -138,7 +153,7 @@ async function buildNetwork(key, buf, info, grid) {
   });
 
   // parcours : même suite d'arrêts et mêmes temps de parcours (relatifs au départ)
-  const patKey = new Map(), pats = [], tout = [], used = new Set();
+  const patKey = new Map(), pats = [], tout = [], used = new Set(), patShape = [];
   for (const tr of trips) {
     const a = tr.st; if (a.length < 6) continue;
     const n = a.length / 3, ord = [...Array(n).keys()].sort((x, y) => a[x * 3] - a[y * 3]);
@@ -153,7 +168,7 @@ async function buildNetwork(key, buf, info, grid) {
     const t0 = times[0], off = times.map((x) => x - t0);
     const k = tr.r + '|' + ids.join(',') + '|' + off.join(',');
     let pi = patKey.get(k);
-    if (pi === undefined) { pi = pats.length; patKey.set(k, pi); pats.push([tr.r, ids, off]); }
+    if (pi === undefined) { pi = pats.length; patKey.set(k, pi); pats.push([tr.r, ids, off]); patShape.push(tr.sh); }
     tout.push([pi, t0, tr.s, tr.h, tr.id]);
     ids.forEach((i) => used.add(i));
     tr.st = null;
@@ -162,11 +177,47 @@ async function buildNetwork(key, buf, info, grid) {
   // on ne garde que les arrêts desservis, renumérotés
   const remap = new Map(), keptStops = [];
   stops.forEach((s, i) => { if (used.has(i)) { remap.set(i, keptStops.length); keptStops.push(s); } });
+  // tracés réels (shapes.txt) : simplifiés, avec la position de chaque arrêt le long du tracé
+  const wanted = new Set(patShape.filter(Boolean)), raw = new Map();
+  if (wanted.size && f['shapes.txt']) await tableStream(f['shapes.txt'], (r, h) => {
+    const id = r[h.shape_id]; if (!wanted.has(id)) return;
+    let a = raw.get(id); if (!a) raw.set(id, (a = []));
+    a.push([+r[h.shape_pt_sequence], +(+r[h.shape_pt_lon]).toFixed(5), +(+r[h.shape_pt_lat]).toFixed(5)]);
+  });
+  const shapes = [], shIdx = new Map();
+  const mx = (lo, la0) => lo * 111320 * Math.cos(la0 * Math.PI / 180);
+  for (let pi = 0; pi < pats.length; pi++) {
+    const id = patShape[pi], a = id && raw.get(id);
+    if (!a || a.length < 2) { pats[pi][3] = -1; continue; }
+    let si = shIdx.get(id);
+    if (si === undefined) {
+      a.sort((x, y) => x[0] - y[0]);
+      const pts = simplify(a.map((x) => [x[1], x[2]]), 4);
+      si = shapes.length; shIdx.set(id, si); shapes.push(pts);
+    }
+    // distance (m) de chaque arrêt le long du tracé, en avançant toujours
+    const pts = shapes[si], la0 = pts[0][1], cum = [0];
+    for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + Math.hypot(mx(pts[i][0] - pts[i - 1][0], la0), (pts[i][1] - pts[i - 1][1]) * 110540));
+    let seg = 0; const sd = [];
+    for (const st of pats[pi][1]) {
+      const s = stops[st]; let best = Infinity, bd = cum[seg];
+      for (let i = seg; i < pts.length - 1 && i < seg + 400; i++) {
+        const ax = mx(pts[i][0], la0), ay = pts[i][1] * 110540, bx = mx(pts[i + 1][0], la0), by = pts[i + 1][1] * 110540, px = mx(s[3], la0), py = s[2] * 110540;
+        const L = (bx - ax) ** 2 + (by - ay) ** 2, t = L ? Math.max(0, Math.min(1, ((px - ax) * (bx - ax) + (py - ay) * (by - ay)) / L)) : 0;
+        const d = Math.hypot(ax + t * (bx - ax) - px, ay + t * (by - ay) - py);
+        if (d < best) { best = d; bd = cum[i] + t * Math.sqrt(L); if (d < 15) { seg = i; } }
+      }
+      if (best > 300) { sd.length = 0; break; } // tracé incohérent : on l'ignore
+      sd.push(Math.round(bd)); seg = Math.max(seg, cum.findIndex((c) => c >= bd) - 1, 0);
+    }
+    if (sd.length !== pats[pi][1].length) { pats[pi][3] = -1; continue; }
+    pats[pi][3] = si; pats[pi][4] = sd;
+  }
   for (const p of pats) p[1] = p[1].map((i) => remap.get(i));
   tout.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
 
   mkdirSync(`${OUT}/n/${key}`, { recursive: true });
-  const gz = gzipSync(JSON.stringify({ v: 1, tz, routes, stops: keptStops, pats, trips: tout, hs, cal: { w: week, d: dates } }), { level: 9 });
+  const gz = gzipSync(JSON.stringify({ v: 2, tz, routes, stops: keptStops, pats, shapes, trips: tout, hs, cal: { w: week, d: dates } }), { level: 9 });
   if (gz.length > 95e6) throw new Error(`données trop grosses pour GitHub (${Math.round(gz.length / 1e6)} Mo compressés)`);
   writeFileSync(`${OUT}/n/${key}/net.json.gz`, gz);
   let la0 = 90, la1 = -90, lo0 = 180, lo1 = -180;
