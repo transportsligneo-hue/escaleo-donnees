@@ -22,24 +22,18 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Rails de France (OpenStreetMap, Geofabrik)
+      - name: Rails de France (SNCF Réseau, formes des lignes du RFN)
         continue-on-error: true
-        timeout-minutes: 45
+        timeout-minutes: 15
         run: |
-          set -x
-          date
-          timeout 600 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends osmium-tool || (sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends osmium-tool)
-          date
-          curl -fSL --retry 3 --connect-timeout 30 --max-time 1500 -o /tmp/fr.osm.pbf https://download.geofabrik.de/europe/france-latest.osm.pbf
-          ls -la /tmp/fr.osm.pbf; date
-          timeout 900 osmium tags-filter /tmp/fr.osm.pbf w/railway=rail,light_rail,tram,subway,narrow_gauge -o /tmp/rail.osm.pbf --overwrite
-          rm -f /tmp/fr.osm.pbf; date
-          timeout 600 osmium export /tmp/rail.osm.pbf -f geojsonseq --geometry-types=linestring -o /tmp/rail.geojsonseq --overwrite
-          ls -la /tmp/rail.geojsonseq; date
+          for u in "https://ressources.data.sncf.com/api/explore/v2.1/catalog/datasets/formes-des-lignes-du-rfn/exports/geojson" "https://data.sncf.com/api/explore/v2.1/catalog/datasets/formes-des-lignes-du-rfn/exports/geojson"; do
+            curl -fsSL --retry 3 --max-time 600 -o /tmp/rail.geojson "$u" && break
+          done
+          ls -la /tmp/rail.geojson && head -c 300 /tmp/rail.geojson
       - name: Préparer les horaires
         env:
           NODE_OPTIONS: --max-old-space-size=6144
-          RAIL_FILE: /tmp/rail.geojsonseq
+          RAIL_FILE: /tmp/rail.geojson
           ONLY: ${{ github.event.inputs.only }}
         run: node build/build.mjs
       - name: Publier sur la branche data

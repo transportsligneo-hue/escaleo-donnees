@@ -137,26 +137,24 @@ const RG = { nodes: new Map(), adj: new Map(), grid: new Map(), tiles: new Set()
 let RAIL_LOADED = false;
 async function loadRailFile() {
   const f = process.env.RAIL_FILE; if (!f || RAIL_LOADED) return RAIL_LOADED;
-  const { createReadStream, existsSync } = await import('node:fs');
+  const { readFileSync, existsSync } = await import('node:fs');
   if (!existsSync(f)) return false;
-  const { createInterface } = await import('node:readline');
-  const rl = createInterface({ input: createReadStream(f), crlfDelay: Infinity });
-  let ways = 0;
-  for await (let line of rl) {
-    line = line.replace(/^\x1e/, ''); if (!line) continue;
-    let ft; try { ft = JSON.parse(line); } catch { continue; }
-    const g = ft.geometry; if (!g || g.type !== 'LineString') continue;
-    let prev = null;
-    for (const c of g.coordinates) {
-      const id = c[0].toFixed(6) + ',' + c[1].toFixed(6);
-      if (!RG.nodes.has(id)) { RG.nodes.set(id, [c[0], c[1]]); const gk = Math.floor(c[0] * 200) + ':' + Math.floor(c[1] * 200); (RG.grid.get(gk) || RG.grid.set(gk, []).get(gk)).push(id); }
-      if (prev && prev !== id) { (RG.adj.get(prev) || RG.adj.set(prev, []).get(prev)).push(id); (RG.adj.get(id) || RG.adj.set(id, []).get(id)).push(prev); }
-      prev = id;
-    }
-    ways++;
+  let fc; try { fc = JSON.parse(readFileSync(f, 'utf8')); } catch (e) { log('rails : fichier illisible', e.message); return false; }
+  const feats = Array.isArray(fc) ? fc : (fc.features || []);
+  const key = (c) => c[0].toFixed(5) + ',' + c[1].toFixed(5);
+  const addNode = (c) => { const id = key(c); if (!RG.nodes.has(id)) { RG.nodes.set(id, [c[0], c[1]]); const gk = Math.floor(c[0] * 200) + ':' + Math.floor(c[1] * 200); (RG.grid.get(gk) || RG.grid.set(gk, []).get(gk)).push(id); } return id; };
+  const link = (a, b) => { if (a === b) return; (RG.adj.get(a) || RG.adj.set(a, []).get(a)).push(b); (RG.adj.get(b) || RG.adj.set(b, []).get(b)).push(a); };
+  const ends = []; let lines = 0;
+  for (const ft of feats) {
+    const g = ft.geometry || ft.geo_shape || (ft.fields && ft.fields.geo_shape); if (!g) continue;
+    const parts = g.type === 'LineString' ? [g.coordinates] : g.type === 'MultiLineString' ? g.coordinates : [];
+    for (const co of parts) { let prev = null; for (const c of co) { const id = addNode(c); if (prev) link(prev, id); prev = id; } if (co.length > 1) { ends.push(key(co[0]), key(co[co.length - 1])); lines++; } }
   }
+  // raccorde les bouts de lignes aux voies voisines (aiguillages, gares) à moins de 40 m
+  for (const id of ends) { const c = RG.nodes.get(id), gx = Math.floor(c[0] * 200), gy = Math.floor(c[1] * 200);
+    for (let x = gx - 1; x <= gx + 1; x++) for (let y = gy - 1; y <= gy + 1; y++) for (const o of RG.grid.get(x + ':' + y) || []) if (o !== id && hav(c, RG.nodes.get(o)) < 40 && !(RG.adj.get(id) || []).includes(o)) link(id, o); }
   RAIL_LOADED = true;
-  log('rails OSM (Geofabrik) :', ways, 'voies,', RG.nodes.size, 'points');
+  log('rails (SNCF Réseau, lignes du RFN) :', lines, 'tronçons,', RG.nodes.size, 'points');
   return true;
 }
 async function railGraph(points0) {
