@@ -101,13 +101,15 @@ async function railTile(tx, ty) {
   const s = ty * RAIL_TILE, w = tx * RAIL_TILE, n = s + RAIL_TILE, e = w + RAIL_TILE;
   const q = `[out:json][timeout:180];way["railway"~"^(rail|tram|light_rail|subway|narrow_gauge)$"](${s},${w},${n},${e});out body geom;`;
   let data = null;
-  for (const ep of ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter']) {
+  for (const ep of ['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter', 'https://overpass.kumi.systems/api/interpreter', 'https://maps.mail.ru/osm/tools/overpass/api/interpreter']) {
     for (let t = 0; t < 3 && !data; t++) {
       try {
         const r = await fetch(ep, { method: 'POST', headers: { ...UA, 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'data=' + encodeURIComponent(q), signal: AbortSignal.timeout(200000) });
         if (r.status === 429 || r.status === 504) { await new Promise((ok) => setTimeout(ok, 15000)); continue; }
         if (!r.ok) throw new Error('HTTP ' + r.status);
-        data = await r.json();
+        const j = await r.json();
+        if (!Array.isArray(j.elements) || (j.remark && /error|runtime/i.test(j.remark))) throw new Error('réponse Overpass invalide');
+        data = j;
       } catch (er) { await new Promise((ok) => setTimeout(ok, 5000)); }
     }
     if (data) break;
@@ -131,7 +133,10 @@ async function railTile(tx, ty) {
 }
 const hav = (a, b) => { const la = (a[1] + b[1]) / 2 * Math.PI / 180; return Math.hypot((a[0] - b[0]) * 111320 * Math.cos(la), (a[1] - b[1]) * 110540); };
 const RG = { nodes: new Map(), adj: new Map(), grid: new Map(), tiles: new Set() };
-async function railGraph(points) {
+async function railGraph(points0) {
+  // les gares d'une ligne de train sont loin les unes des autres : on charge aussi les carreaux entre deux gares
+  const points = [];
+  points0.forEach((p, i) => { points.push(p); const q = points0[i + 1]; if (!q) return; const n = Math.ceil(Math.max(Math.abs(q[0] - p[0]), Math.abs(q[1] - p[1])) / (RAIL_TILE / 2)); for (let j = 1; j < n; j++) points.push([p[0] + (q[0] - p[0]) * j / n, p[1] + (q[1] - p[1]) * j / n]); });
   for (const [lo, la] of points) for (const dx of [-0.05, 0.05]) for (const dy of [-0.05, 0.05]) {
     const x = Math.floor((lo + dx) / RAIL_TILE), y = Math.floor((la + dy) / RAIL_TILE), k = x + '_' + y;
     if (RG.tiles.has(k)) continue;
@@ -158,7 +163,7 @@ function astar(G, a, b, limitM) {
     const [, u] = hpop(open);
     if (u === b) break;
     if (done.has(u)) continue; done.add(u);
-    if (done.size > 400000) return null;
+    if (done.size > 3000000) return null;
     const du = dist.get(u), cu = G.nodes.get(u);
     for (const v of G.adj.get(u) || []) {
       const cv = G.nodes.get(v); if (!cv) continue;
@@ -173,14 +178,14 @@ function astar(G, a, b, limitM) {
 }
 const pairCache = new Map();
 async function snapRail(pats, routes, stops, shapes) {
-  const todo = pats.map((p, i) => i).filter((i) => (pats[i][3] === undefined || pats[i][3] < 0) && [0, 1, 2, 5, 7, 12].includes(routes[pats[i][0]][4]));
+  const todo = pats.map((p, i) => i).filter((i) => { if (!(pats[i][3] === undefined || pats[i][3] < 0)) return false; const t = routes[pats[i][0]][4]; return [0, 1, 2, 5, 7, 12].includes(t) || (t >= 100 && t <= 117) || (t >= 400 && t <= 405) || (t >= 900 && t <= 906); });
   if (!todo.length) return;
   let ok = 0;
   for (const pi of todo) {
     const ids = pats[pi][1], pts = ids.map((i) => [stops[i][3], stops[i][2]]);
     const G = await railGraph(pts);
     if (!G.nodes.size) continue;
-    const snap = pts.map((p) => nearestNode(G, p, 250));
+    const snap = pts.map((p) => nearestNode(G, p, 450));
     if (snap.some((x) => x === null)) continue;
     const line = [], sd = []; let total = 0, bad = false;
     for (let i = 0; i < ids.length; i++) {
