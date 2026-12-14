@@ -23,13 +23,19 @@ jobs:
         with:
           node-version: 22
       - name: Rails de France (OpenStreetMap, Geofabrik)
+        continue-on-error: true
+        timeout-minutes: 45
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq osmium-tool
-          curl -sSL -o /tmp/fr.osm.pbf https://download.geofabrik.de/europe/france-latest.osm.pbf
-          osmium tags-filter /tmp/fr.osm.pbf w/railway=rail,light_rail,tram,subway,narrow_gauge -o /tmp/rail.osm.pbf --overwrite
-          rm -f /tmp/fr.osm.pbf
-          osmium export /tmp/rail.osm.pbf -f geojsonseq --geometry-types=linestring -o /tmp/rail.geojsonseq --overwrite
-          ls -la /tmp/rail.geojsonseq
+          set -x
+          date
+          timeout 600 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends osmium-tool || (sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends osmium-tool)
+          date
+          curl -fSL --retry 3 --connect-timeout 30 --max-time 1500 -o /tmp/fr.osm.pbf https://download.geofabrik.de/europe/france-latest.osm.pbf
+          ls -la /tmp/fr.osm.pbf; date
+          timeout 900 osmium tags-filter /tmp/fr.osm.pbf w/railway=rail,light_rail,tram,subway,narrow_gauge -o /tmp/rail.osm.pbf --overwrite
+          rm -f /tmp/fr.osm.pbf; date
+          timeout 600 osmium export /tmp/rail.osm.pbf -f geojsonseq --geometry-types=linestring -o /tmp/rail.geojsonseq --overwrite
+          ls -la /tmp/rail.geojsonseq; date
       - name: Préparer les horaires
         env:
           NODE_OPTIONS: --max-old-space-size=6144
