@@ -203,7 +203,10 @@ function astar(G, a, b, limitM) {
 }
 const pairCache = new Map();
 const SNAP_END = Date.now() + 150 * 60e3; // au-delà, on garde les lignes droites pour ne pas dépasser le temps du workflow
-async function snapRail(pats, routes, stops, shapes) {
+async function snapRail(pats, routes, stops, shapes, segs) {
+  // tronçons entre deux gares partagés par tous les trains qui y passent (évite de répéter le même tracé des milliers de fois)
+  const segIdx = new Map();
+  const segId = (key, pts) => { let i = segIdx.get(key); if (i === undefined) { i = segs.length; segIdx.set(key, i); segs.push(simplify(pts.map((c) => [+c[0].toFixed(5), +c[1].toFixed(5)]), 4)); } return i; };
   const todo = pats.map((p, i) => i).filter((i) => { if (!(pats[i][3] === undefined || pats[i][3] < 0)) return false; const t = routes[pats[i][0]][4]; return [0, 1, 2, 5, 7, 12].includes(t) || (t >= 100 && t <= 117) || (t >= 400 && t <= 405) || (t >= 900 && t <= 906); });
   if (!todo.length) return;
   let ok = 0;
@@ -216,7 +219,7 @@ async function snapRail(pats, routes, stops, shapes) {
     // gare hors du réseau ferré français (étranger, gare privée) : on garde ce tronçon en ligne droite,
     // mais le parcours n'est gardé que si la majorité est sur les vrais rails
     const P = (i) => (snap[i] === null ? pts[i] : G.nodes.get(snap[i]));
-    const line = [], sd = []; let total = 0, onRail = 0;
+    const line = [], sd = [], sl = []; let total = 0, onRail = 0;
     for (let i = 0; i < ids.length; i++) {
       if (i === 0) { line.push(P(0)); sd.push(0); continue; }
       let seg = null;
@@ -225,14 +228,15 @@ async function snapRail(pats, routes, stops, shapes) {
         seg = pairCache.get(key);
         if (seg === undefined) { const crow = hav(G.nodes.get(snap[i - 1]), G.nodes.get(snap[i])); seg = snap[i - 1] === snap[i] ? [G.nodes.get(snap[i])] : astar(G, snap[i - 1], snap[i], crow * 3 + 2000); pairCache.set(key, seg); }
       }
-      if (seg) onRail++; else seg = [P(i - 1), P(i)];
+      let k;
+      if (seg) { onRail++; k = snap[i - 1] + '>' + snap[i]; } else { seg = [P(i - 1), P(i)]; k = 'L' + P(i - 1).join(',') + '>' + P(i).join(','); }
+      sl.push(segId(k, seg.length > 1 ? seg : [seg[0], seg[0]]));
       for (let j = 1; j < seg.length; j++) { total += hav(line[line.length - 1], seg[j]); line.push(seg[j]); }
       sd.push(Math.round(total));
     }
     if (line.length < 2 || onRail < Math.max(1, (ids.length - 1) * 0.6)) continue;
-    const simp = simplify(line.map((c) => [+c[0].toFixed(5), +c[1].toFixed(5)]), 3);
-    // distances recalculées sur le tracé simplifié : on garde celles du tracé complet (écart négligeable à 3 m)
-    pats[pi][3] = shapes.length; pats[pi][4] = sd; shapes.push(simp); ok++;
+    // pats[3] = -2 : le tracé est la suite des tronçons pats[5] (distances pats[4] mesurées sur le tracé complet)
+    pats[pi][3] = -2; pats[pi][4] = sd; pats[pi][5] = sl; ok++;
   }
   log('rails OSM :', ok, '/', todo.length, 'parcours recollés');
 }
@@ -357,12 +361,13 @@ async function buildNetwork(key, buf, info, grid) {
     if (sd.length !== pats[pi][1].length) { pats[pi][3] = -1; continue; }
     pats[pi][3] = si; pats[pi][4] = sd;
   }
-  try { await snapRail(pats, routes, stops, shapes); } catch (e) { log('rails', key, e.message); }
+  const segs = [];
+  try { await snapRail(pats, routes, stops, shapes, segs); } catch (e) { log('rails', key, e.message); }
   for (const p of pats) p[1] = p[1].map((i) => remap.get(i));
   tout.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
 
   mkdirSync(`${OUT}/n/${key}`, { recursive: true });
-  const gz = gzipSync(JSON.stringify({ v: 2, tz, routes, stops: keptStops, pats, shapes, trips: tout, hs, cal: { w: week, d: dates } }), { level: 9 });
+  const gz = gzipSync(JSON.stringify({ v: 2, tz, routes, stops: keptStops, pats, shapes, segs, trips: tout, hs, cal: { w: week, d: dates } }), { level: 9 });
   if (gz.length > 95e6) throw new Error(`données trop grosses pour GitHub (${Math.round(gz.length / 1e6)} Mo compressés)`);
   writeFileSync(`${OUT}/n/${key}/net.json.gz`, gz);
   let la0 = 90, la1 = -90, lo0 = 180, lo1 = -180;
