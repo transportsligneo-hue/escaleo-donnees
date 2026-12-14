@@ -150,9 +150,9 @@ async function loadRailFile() {
     const parts = g.type === 'LineString' ? [g.coordinates] : g.type === 'MultiLineString' ? g.coordinates : [];
     for (const co of parts) { let prev = null; for (const c of co) { const id = addNode(c); if (prev) link(prev, id); prev = id; } if (co.length > 1) { ends.push(key(co[0]), key(co[co.length - 1])); lines++; } }
   }
-  // raccorde les bouts de lignes aux voies voisines (aiguillages, gares) à moins de 40 m
+  // raccorde les bouts de lignes aux voies voisines (aiguillages, gares) à moins de 120 m
   for (const id of ends) { const c = RG.nodes.get(id), gx = Math.floor(c[0] * 200), gy = Math.floor(c[1] * 200);
-    for (let x = gx - 1; x <= gx + 1; x++) for (let y = gy - 1; y <= gy + 1; y++) for (const o of RG.grid.get(x + ':' + y) || []) if (o !== id && hav(c, RG.nodes.get(o)) < 40 && !(RG.adj.get(id) || []).includes(o)) link(id, o); }
+    for (let x = gx - 1; x <= gx + 1; x++) for (let y = gy - 1; y <= gy + 1; y++) for (const o of RG.grid.get(x + ':' + y) || []) if (o !== id && hav(c, RG.nodes.get(o)) < 120 && !(RG.adj.get(id) || []).includes(o)) link(id, o); }
   RAIL_LOADED = true;
   log('rails (SNCF Réseau, lignes du RFN) :', lines, 'tronçons,', RG.nodes.size, 'points');
   return true;
@@ -212,19 +212,24 @@ async function snapRail(pats, routes, stops, shapes) {
     const ids = pats[pi][1], pts = ids.map((i) => [stops[i][3], stops[i][2]]);
     const G = await railGraph(pts);
     if (!G.nodes.size) continue;
-    const snap = pts.map((p) => nearestNode(G, p, 450));
-    if (snap.some((x) => x === null)) continue;
-    const line = [], sd = []; let total = 0, bad = false;
+    const snap = pts.map((p) => nearestNode(G, p, 600));
+    // gare hors du réseau ferré français (étranger, gare privée) : on garde ce tronçon en ligne droite,
+    // mais le parcours n'est gardé que si la majorité est sur les vrais rails
+    const P = (i) => (snap[i] === null ? pts[i] : G.nodes.get(snap[i]));
+    const line = [], sd = []; let total = 0, onRail = 0;
     for (let i = 0; i < ids.length; i++) {
-      if (i === 0) { line.push(G.nodes.get(snap[0])); sd.push(0); continue; }
-      const key = snap[i - 1] + '>' + snap[i];
-      let seg = pairCache.get(key);
-      if (seg === undefined) { const crow = hav(G.nodes.get(snap[i - 1]), G.nodes.get(snap[i])); seg = snap[i - 1] === snap[i] ? [G.nodes.get(snap[i])] : astar(G, snap[i - 1], snap[i], crow * 3 + 2000); pairCache.set(key, seg); }
-      if (!seg) { bad = true; break; }
+      if (i === 0) { line.push(P(0)); sd.push(0); continue; }
+      let seg = null;
+      if (snap[i - 1] !== null && snap[i] !== null) {
+        const key = snap[i - 1] + '>' + snap[i];
+        seg = pairCache.get(key);
+        if (seg === undefined) { const crow = hav(G.nodes.get(snap[i - 1]), G.nodes.get(snap[i])); seg = snap[i - 1] === snap[i] ? [G.nodes.get(snap[i])] : astar(G, snap[i - 1], snap[i], crow * 3 + 2000); pairCache.set(key, seg); }
+      }
+      if (seg) onRail++; else seg = [P(i - 1), P(i)];
       for (let j = 1; j < seg.length; j++) { total += hav(line[line.length - 1], seg[j]); line.push(seg[j]); }
       sd.push(Math.round(total));
     }
-    if (bad || line.length < 2) continue;
+    if (line.length < 2 || onRail < Math.max(1, (ids.length - 1) * 0.6)) continue;
     const simp = simplify(line.map((c) => [+c[0].toFixed(5), +c[1].toFixed(5)]), 3);
     // distances recalculées sur le tracé simplifié : on garde celles du tracé complet (écart négligeable à 3 m)
     pats[pi][3] = shapes.length; pats[pi][4] = sd; shapes.push(simp); ok++;
