@@ -16,15 +16,24 @@ concurrency: build-data
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 300
+    timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Rails de France (OpenStreetMap, Geofabrik)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq osmium-tool
+          curl -sSL -o /tmp/fr.osm.pbf https://download.geofabrik.de/europe/france-latest.osm.pbf
+          osmium tags-filter /tmp/fr.osm.pbf w/railway=rail,light_rail,tram,subway,narrow_gauge -o /tmp/rail.osm.pbf --overwrite
+          rm -f /tmp/fr.osm.pbf
+          osmium export /tmp/rail.osm.pbf -f geojsonseq --geometry-types=linestring -o /tmp/rail.geojsonseq --overwrite
+          ls -la /tmp/rail.geojsonseq
       - name: Préparer les horaires
         env:
           NODE_OPTIONS: --max-old-space-size=6144
+          RAIL_FILE: /tmp/rail.geojsonseq
           ONLY: ${{ github.event.inputs.only }}
         run: node build/build.mjs
       - name: Publier sur la branche data

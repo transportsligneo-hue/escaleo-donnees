@@ -133,7 +133,34 @@ async function railTile(tx, ty) {
 }
 const hav = (a, b) => { const la = (a[1] + b[1]) / 2 * Math.PI / 180; return Math.hypot((a[0] - b[0]) * 111320 * Math.cos(la), (a[1] - b[1]) * 110540); };
 const RG = { nodes: new Map(), adj: new Map(), grid: new Map(), tiles: new Set() };
+// rails de toute la France, extraits d'OpenStreetMap (Geofabrik) par le workflow : plus besoin d'Overpass
+let RAIL_LOADED = false;
+async function loadRailFile() {
+  const f = process.env.RAIL_FILE; if (!f || RAIL_LOADED) return RAIL_LOADED;
+  const { createReadStream, existsSync } = await import('node:fs');
+  if (!existsSync(f)) return false;
+  const { createInterface } = await import('node:readline');
+  const rl = createInterface({ input: createReadStream(f), crlfDelay: Infinity });
+  let ways = 0;
+  for await (let line of rl) {
+    line = line.replace(/^\x1e/, ''); if (!line) continue;
+    let ft; try { ft = JSON.parse(line); } catch { continue; }
+    const g = ft.geometry; if (!g || g.type !== 'LineString') continue;
+    let prev = null;
+    for (const c of g.coordinates) {
+      const id = c[0].toFixed(6) + ',' + c[1].toFixed(6);
+      if (!RG.nodes.has(id)) { RG.nodes.set(id, [c[0], c[1]]); const gk = Math.floor(c[0] * 200) + ':' + Math.floor(c[1] * 200); (RG.grid.get(gk) || RG.grid.set(gk, []).get(gk)).push(id); }
+      if (prev && prev !== id) { (RG.adj.get(prev) || RG.adj.set(prev, []).get(prev)).push(id); (RG.adj.get(id) || RG.adj.set(id, []).get(id)).push(prev); }
+      prev = id;
+    }
+    ways++;
+  }
+  RAIL_LOADED = true;
+  log('rails OSM (Geofabrik) :', ways, 'voies,', RG.nodes.size, 'points');
+  return true;
+}
 async function railGraph(points0) {
+  if (await loadRailFile()) return RG;
   // les gares d'une ligne de train sont loin les unes des autres : on charge aussi les carreaux entre deux gares
   const points = [];
   points0.forEach((p, i) => { points.push(p); const q = points0[i + 1]; if (!q) return; const n = Math.ceil(Math.max(Math.abs(q[0] - p[0]), Math.abs(q[1] - p[1])) / (RAIL_TILE / 2)); for (let j = 1; j < n; j++) points.push([p[0] + (q[0] - p[0]) * j / n, p[1] + (q[1] - p[1]) * j / n]); });
@@ -177,11 +204,13 @@ function astar(G, a, b, limitM) {
   return path.reverse().map((id) => G.nodes.get(id));
 }
 const pairCache = new Map();
+const SNAP_END = Date.now() + 150 * 60e3; // au-delà, on garde les lignes droites pour ne pas dépasser le temps du workflow
 async function snapRail(pats, routes, stops, shapes) {
   const todo = pats.map((p, i) => i).filter((i) => { if (!(pats[i][3] === undefined || pats[i][3] < 0)) return false; const t = routes[pats[i][0]][4]; return [0, 1, 2, 5, 7, 12].includes(t) || (t >= 100 && t <= 117) || (t >= 400 && t <= 405) || (t >= 900 && t <= 906); });
   if (!todo.length) return;
   let ok = 0;
   for (const pi of todo) {
+    if (Date.now() > SNAP_END) break;
     const ids = pats[pi][1], pts = ids.map((i) => [stops[i][3], stops[i][2]]);
     const G = await railGraph(pts);
     if (!G.nodes.size) continue;
