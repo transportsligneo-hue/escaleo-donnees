@@ -242,7 +242,7 @@ async function snapRail(pats, routes, stops, shapes, segs) {
 }
 
 // ---------- un réseau ----------
-async function buildNetwork(key, buf, info, grid) {
+async function buildNetwork(key, buf, info, grid, opts = {}) {
   const f = entries(buf);
   if (!f['stops.txt'] || !f['stop_times.txt'] || !f['trips.txt']) throw new Error('GTFS incomplet');
   let tz = 'Europe/Paris';
@@ -259,6 +259,7 @@ async function buildNetwork(key, buf, info, grid) {
   });
   const routeIdx = new Map(), routes = [];
   table(text(f['routes.txt']), (g) => {
+    if (opts.types && !opts.types.has(g('route_type') === '' ? 3 : +g('route_type'))) return; // ex. IDF : métro, RER, Transilien, tram seulement
     routeIdx.set(g('route_id'), routes.length);
     const c = (g('route_color') || '').replace('#', ''), t = (g('route_text_color') || '').replace('#', '');
     routes.push([g('route_short_name') || g('route_long_name') || '?', g('route_long_name'), /^[0-9a-f]{6}$/i.test(c) ? c : '', /^[0-9a-f]{6}$/i.test(t) ? t : '', g('route_type') === '' ? 3 : +g('route_type')]);
@@ -481,6 +482,20 @@ const main = async () => {
     }
   }
   try { const n = await buildIdfm(grid); nets.push(n); log('OK idfm', n.stops, 'arrêts'); } catch (e) { log('KO idfm ·', e.message); }
+  // Île-de-France : horaires du métro, du RER, du Transilien et du tram (les bus restent servis en direct par PRIM)
+  if (!ONLY || ONLY.test('idfm metro rer')) try {
+    const d = all.find((x) => isIdfm(x) && (x.resources || []).some((r) => (r.format || '').toUpperCase() === 'GTFS')) || { title: 'Île-de-France Mobilités', resources: [] };
+    const r = d.resources.find((q) => (q.format || '').toUpperCase() === 'GTFS' && q.is_available !== false) || {};
+    const urls = [r.url || r.original_url, 'https://eu.ftp.opendatasoft.com/stif/GTFS/IDFM-gtfs.zip'].filter(Boolean);
+    let res = null;
+    for (const u of urls) { try { res = await fetch(u, { headers: UA, redirect: 'follow', signal: AbortSignal.timeout(600000) }); if (res.ok) { log('GTFS IDFM :', u); break; } } catch (e) { log('IDFM', u, e.message); } res = null; }
+    if (!res) throw new Error('GTFS IDFM injoignable');
+    const buf = Buffer.from(await res.arrayBuffer());
+    const st = await buildNetwork('idfm-ferre', buf, d, grid, { types: new Set([0, 1, 2, 7]) });
+    total += st.rows; ok++;
+    nets.push({ key: 'idfm-ferre', name: 'Île-de-France Mobilités · métro, RER, Transilien, tram', offer: 'Île-de-France Mobilités', scolaire: false, area: 'Île-de-France', publisher: 'Île-de-France Mobilités', licence: d.licence || 'odc-odbl', page: d.page_url || '', resource: r.title || '', rt: [], rtTitles: [], ...st });
+    log('OK idfm-ferre', st.stops, 'arrêts', st.trips, 'courses', st.rows, 'horaires');
+  } catch (e) { ko++; log('KO idfm-ferre ·', e.message); }
   for (const [k, v] of Object.entries(grid)) writeFileSync(`${OUT}/g/${k}.json`, JSON.stringify(v));
   writeFileSync(`${OUT}/networks.json`, JSON.stringify({ built: new Date().toISOString(), source: 'transport.data.gouv.fr', networks: nets }));
   log(`Terminé : ${ok} réseaux, ${ko} en échec, ${total} horaires, ${Object.keys(grid).length} carreaux`);
