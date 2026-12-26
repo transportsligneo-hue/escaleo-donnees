@@ -1,0 +1,45 @@
+name: Décor de chaque arrêt
+on:
+  push:
+    branches: [main]
+    paths: ['decors/**', '.github/workflows/decors.yml']
+  schedule:
+    - cron: '11 4 6 * *'   # une fois par mois
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: decors
+jobs:
+  decors:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq osmium-tool
+      - name: Lire les arrêts et OpenStreetMap
+        run: |
+          git clone -q --depth 1 -b data "https://github.com/${{ github.repository }}.git" /tmp/arrets
+          curl -fsSL --retry 3 -o /tmp/fr.pbf https://download.geofabrik.de/europe/france-latest.osm.pbf
+          osmium tags-filter /tmp/fr.pbf nwr/amenity=hospital,clinic,university,college,school,townhall,theatre,arts_centre,place_of_worship,restaurant,cafe,bar,bank,pharmacy,fast_food,post_office,cinema nwr/shop nwr/aeroway=terminal nwr/railway=station nwr/building=train_station,stadium,apartments nwr/leisure=stadium,marina,sports_centre,swimming_pool,park,garden nwr/historic=castle nwr/tourism=museum n/place=village,hamlet,square w/place=square nwr/natural=beach w/natural=coastline -o /tmp/p.pbf
+          osmium export /tmp/p.pbf -f geojsonseq -o /tmp/p.geojsonseq
+          osmium tags-filter /tmp/fr.pbf 'w/name=Place *,place *,Square *,Esplanade *,Parvis *,Mail *' -o /tmp/pl.pbf
+          osmium export /tmp/pl.pbf -f geojsonseq -o /tmp/pl.geojsonseq
+          osmium tags-filter /tmp/fr.pbf wr/landuse=residential,industrial,retail,commercial,vineyard,forest,winter_sports wr/natural=wood,water wr/waterway=riverbank -o /tmp/s.pbf
+          rm /tmp/fr.pbf
+          osmium export /tmp/s.pbf --geometry-types=polygon -f geojsonseq -o /tmp/s.geojsonseq
+          ls -la /tmp/*.geojsonseq
+      - name: Choisir le décor
+        run: node --max-old-space-size=6144 decors/decors.mjs /tmp/arrets /tmp/p.geojsonseq /tmp/pl.geojsonseq /tmp/s.geojsonseq
+      - name: Publier sur la branche decors
+        run: |
+          cd sortie-decors
+          echo "Type de lieu autour de chaque arrêt. © les contributeurs d'OpenStreetMap, licence ODbL." > README.md
+          git init -q -b decors
+          git config user.name "escaleo-bot"
+          git config user.email "escaleo-bot@users.noreply.github.com"
+          git add -A
+          git commit -qm "Décors du $(date -u +%Y-%m-%d)"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" decors
