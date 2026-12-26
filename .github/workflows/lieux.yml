@@ -25,6 +25,9 @@ jobs:
           osmium tags-filter /tmp/fr.pbf nwr/amenity=toilets nwr/highway=services,rest_area -o /tmp/t.pbf
           osmium export /tmp/t.pbf -f geojsonseq -o /tmp/t.geojsonseq
           node lieux/toilettes.mjs
+          osmium tags-filter /tmp/fr.pbf nwr/amenity=parking,loading_dock,parking_entrance n/entrance n/emergency=emergency_ward_entrance n/barrier=gate,lift_gate,entrance,sliding_gate -o /tmp/a.pbf
+          osmium export /tmp/a.pbf -f geojsonseq -o /tmp/a.geojsonseq
+          node lieux/acces.mjs
       - name: Publier sur la branche lieux
         run: |
           cd sortie
