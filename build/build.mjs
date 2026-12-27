@@ -525,6 +525,30 @@ const main = async () => {
     }
   }
   // Belgique : les quatre opérateurs, données ouvertes (CC BY 4.0, TEC en CC0), avec une adresse de secours pour chacun
+  // retards en direct (GTFS-RT ouverts, sans clé) : numéros de course vérifiés contre nos horaires le 27/12/2026
+  const DIRECT = {
+    'nl': ['https://gtfs.ovapi.nl/nl/tripUpdates.pb', 'https://gtfs.ovapi.nl/nl/trainUpdates.pb'],
+    'de': ['https://realtime.gtfs.de/realtime-free.pb'],
+    'de-fv': ['https://realtime.gtfs.de/realtime-free.pb'],
+    'de-rv': ['https://realtime.gtfs.de/realtime-free.pb'],
+    'es-cercanias': ['https://gtfsrt.renfe.com/trip_updates.pb'],
+    'es-renfe': ['https://gtfsrt.renfe.com/trip_updates_LD.pb'],
+    'es-malaga': ['https://gtfs.emtmalaga.es/GTFSRTapi/api/tripupdate'],
+    'es-amb': ['https://www.ambmobilitat.cat/transit/trips-updates/trips.bin'],
+    'es-bilbao': ['https://ctb-gtfs-rt.s3.eu-south-2.amazonaws.com/metro-bilbao-trip-updates.pb'],
+    'it-rome': ['https://romamobilita.it/sites/default/files/rome_rtgtfs_trip_updates_feed.pb'],
+    'it-venisebus': ['https://tpl.actv.it/aut/GTFSRT/tripUpdates'],
+    'no': ['https://api.entur.io/realtime/v1/gtfs-rt/trip-updates'],
+    'fi-hsl': ['https://realtime.hsl.fi/realtime/trip-updates/v2/hsl'],
+    'fi-trains': ['https://rata.digitraffic.fi/api/v1/trains/gtfs-rt-updates'],
+    'cz-prague': ['https://api.golemio.cz/v2/vehiclepositions/gtfsrt/trip_updates.pb'],
+    'pl-cracovietram': ['https://gtfs.ztp.krakow.pl/TripUpdates_T.pb'],
+    'pl-cracoviebus': ['https://gtfs.ztp.krakow.pl/TripUpdates_A.pb'],
+    'pl-poznan': ['https://www.ztm.poznan.pl/pl/dla-deweloperow/getGtfsRtFile/?file=trip_updates.pb'],
+    'pl-szczecin': ['https://www.zditm.szczecin.pl/storage/gtfs/gtfs-rt-trips.pb'],
+    'ro-bucarest': ['https://gtfs.tpbi.ro/api/gtfs-rt/tripUpdates'],
+    'bg-sofia': ['https://gtfs.sofiatraffic.bg/api/v1/trip-updates'],
+  };
   const VOISINS = [
     { key: 'be-sncb', name: 'SNCB · trains de Belgique', offer: 'SNCB', pays: 'BE', licence: 'cc-by-4.0', urls: ['https://data.gtfs.be/sncb/gtfs/be-sncb-gtfs.zip', 'https://gtfs.irail.be/nmbs/gtfs/latest.zip'] },
     { key: 'be-stib', name: 'STIB · Bruxelles', offer: 'STIB', pays: 'BE', licence: 'cc-by-4.0', urls: ['https://data.gtfs.be/stib/gtfs/be-stib-gtfs.zip', 'https://gtfs.irail.be/mivb/gtfs/latest.zip'] },
@@ -635,7 +659,7 @@ const main = async () => {
       else { const r = await fetch(v.urls[0], { headers: UA, signal: AbortSignal.timeout(900000) }); if (!r.ok) throw new Error('HTTP ' + r.status); fichiers = netex(gunzipSync(Buffer.from(await r.arrayBuffer())).toString('utf8'), v.netex); }
       const st = await buildNetwork(v.key, null, v, grid, { sansRails: true, op: true, decale: v.decale, fichiers });
       total += st.rows; ok++; fait = true;
-      nets.push({ key: v.key, name: v.name, offer: v.offer, scolaire: false, area: v.name, publisher: v.offer, licence: v.licence, page: '', resource: v.urls[0], rt: [], rtTitles: [], pays: v.pays, ...st });
+      nets.push({ key: v.key, name: v.name, offer: v.offer, scolaire: false, area: v.name, publisher: v.offer, licence: v.licence, page: '', resource: v.urls[0], rt: DIRECT[v.key] || [], rtTitles: [], pays: v.pays, ...st });
       log('OK', v.key, st.stops, 'arrêts', st.trips, 'courses');
     } catch (e) { log('KO', v.key, e.stack); }
     else for (const u of v.urls) try {
@@ -645,7 +669,7 @@ const main = async () => {
       const st = await buildNetwork(v.key, buf, v, grid, { sansRails: true, op: true, decoupe: v.decoupe, decale: v.decale, sauf: v.sauf });
       if (!st.trips) throw new Error('aucune course à venir');
       total += st.rows; ok++; fait = true;
-      const fiche = (key, name, offer, x) => nets.push({ key, name, offer, scolaire: false, area: v.name, publisher: offer || v.name, licence: v.licence, page: '', resource: v.cle ? u.split('?')[0] : u, rt: [], rtTitles: [], pays: v.pays, ...x });
+      const fiche = (key, name, offer, x) => nets.push({ key, name, offer, scolaire: false, area: v.name, publisher: offer || v.name, licence: v.licence, page: '', resource: v.cle ? u.split('?')[0] : u, rt: DIRECT[v.key] || [], rtTitles: [], pays: v.pays, ...x });
       if (st.parts) for (const { key, rail, op, ...x } of st.parts) fiche(key, rail ? v.name + ' · trains' : op || v.name, rail ? '' : op || v.offer || '', x); else fiche(v.key, v.name, v.offer, st);
       log('OK', v.key, Math.round(buf.length / 1e6), 'Mo ·', st.stops, 'arrêts', st.trips, 'courses', st.rows, 'horaires', st.parts ? '· ' + st.parts.length + ' zones' : '', '·', v.cle ? '' : u);
       break;
