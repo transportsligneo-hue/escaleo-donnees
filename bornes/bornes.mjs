@@ -5,7 +5,7 @@
 import { readFileSync, writeFileSync, mkdirSync, existsSync, createReadStream } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { gunzipSync } from 'node:zlib';
-const RESTE = { NL: [], CH: [] }; // OpenStreetMap, gardé de côté si le registre officiel ne répond pas
+const RESTE = { NL: [], CH: [], DE: [] }; // OpenStreetMap, gardé de côté si le registre officiel ne répond pas
 const OUT = 'sortie-bornes', B = new Map(), F = new Map(), log = (...a) => console.log(...a);
 const r5 = (x) => Math.round(x * 1e5) / 1e5, cle = (lo, la) => Math.floor(la * 2) + '_' + Math.floor(lo * 2);
 const mets = (M, lo, la, v) => { const k = cle(lo, la); (M.get(k) || M.set(k, []).get(k)).push(v); };
@@ -53,6 +53,19 @@ async function suisse() {
   }
   for (const s of S.values()) mets(B, s[0], s[1], s); log('CH', S.size, 'bornes officielles'); if (S.size < 1000) throw new Error('trop peu');
 }
+// Allemagne : registre de la Bundesnetzagentur (CC BY 4.0)
+async function allemagne() {
+  const h = await (await fetch('https://www.bundesnetzagentur.de/DE/Fachthemen/ElektrizitaetundGas/E-Mobilitaet/start.html', { headers: UA })).text(), u = (/https:\/\/[^"]+Ladesaeulenregister[^"]+\.csv/.exec(h) || [])[0]; if (!u) throw new Error('lien introuvable');
+  const b = Buffer.from(await (await fetch(u, { headers: UA })).arrayBuffer()); let t = b.toString('utf8'); if (t.includes('\ufffd')) t = b.toString('latin1');
+  const L = t.split(/\r?\n/), i = L.findIndex((x) => /Betreiber;/.test(x) && /Breitengrad/.test(x)); if (i < 0) throw new Error('en-tête : ' + L.slice(0, 14).join(' / ').slice(0, 500));
+  const H = L[i].split(';').map((x) => x.replace(/"/g, '').trim()), ix = (re) => H.findIndex((x) => re.test(x)), num = (x) => parseFloat(String(x || '').replace(/"/g, '').replace(',', '.')), S = new Map();
+  const c = { op: ix(/^Betreiber/), nm: ix(/Anzeigename/), st: ix(/^Status/), n: ix(/Anzahl Ladepunkte/), kw: ix(/Nennleistung/), rue: ix(/^Stra/), no: ix(/Hausnummer/), cp: ix(/Postleitzahl/), v: ix(/^Ort$/), la: ix(/Breitengrad/), lo: ix(/L.{1,3}ngengrad/), pay: ix(/Bezahl/), h: ix(/ffnungszeiten$/) }, pr = H.map((x, k) => (/^Stecker/.test(x) ? k : -1)).filter((k) => k >= 0);
+  for (const l of L.slice(i + 1)) { const r = l.split(';'); if (r.length < H.length - 3) continue; const g = (k) => (k < 0 ? '' : String(r[k] || '').replace(/"/g, '').trim()), la = num(g(c.la)), lo = num(g(c.lo)); if (!la || !lo || la > 90 || /au(ß|ss)er Betrieb/i.test(g(c.st))) continue;
+    const k = lo.toFixed(4) + ',' + la.toFixed(4) + g(c.op); let s = S.get(k); if (!s) S.set(k, (s = [r5(lo), r5(la), 0, 0, 0, 0, 0, '', (g(c.nm) || g(c.op)).slice(0, 50), [[g(c.rue), g(c.no)].filter(Boolean).join(' '), g(c.v)].filter(Boolean).join(', ').slice(0, 100), /24\/7|247|24 ?h/i.test(g(c.h)) ? 1 : 0, 'DE']));
+    s[2] = Math.max(s[2], Math.round(num(g(c.kw)) || 0)); s[3] += num(g(c.n)) || 1; const p = pr.map((z) => r[z]).join(' '); s[4] |= (/Combo|CCS/i.test(p) ? 2 : 0) | (/Typ 2/i.test(p) ? 1 : 0) | (/CHAdeMO/i.test(p) ? 4 : 0) | (/Schuko/i.test(p) ? 8 : 0); const y = g(c.pay); s[5] |= (/Kredit|Debit|Karten/i.test(y) ? 1 : 0) | (/RFID|App|Online/i.test(y) ? 8 : 0) | (/Kostenlos/i.test(y) ? 4 : 0);
+  }
+  log('DE', S.size, 'bornes officielles', JSON.stringify([...S.values()].slice(0, 2))); if (S.size < 20000) throw new Error('trop peu'); for (const s of S.values()) mets(B, s[0], s[1], s);
+}
 for (const a of process.argv.slice(2)) { const [cc, f] = a.split('='); if (existsSync(f)) await osm(cc, f).catch((e) => log('KO', cc, e.message)); }
-for (const [cc, g] of [['NL', ndw], ['CH', suisse]]) await g().catch((e) => { log('KO', cc, e.message, '→ OpenStreetMap', RESTE[cc].length); for (const [lo, la, v] of RESTE[cc]) mets(B, lo, la, v); });
+for (const [cc, g] of [['NL', ndw], ['CH', suisse], ['DE', allemagne]]) await g().catch((e) => { log('KO', cc, e.message, '→ OpenStreetMap', RESTE[cc].length); for (const [lo, la, v] of RESTE[cc]) mets(B, lo, la, v); });
 for (const [d, M, i] of [['b', B, 0], ['f', F, 1]]) { mkdirSync(`${OUT}/${d}`, { recursive: true }); let n = 0; for (const [k, L] of M) { writeFileSync(`${OUT}/${d}/${k}.json`, JSON.stringify(L)); n += L.length; } log(d, n, 'en', M.size, 'carreaux'); }
