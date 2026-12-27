@@ -1,0 +1,54 @@
+04:12:37 Liste des jeux de données…
+04:12:39 491 noms commerciaux
+04:12:39 499 jeux de transport public
+04:14:27 OK nl 231 Mo · 50371 arrêts 931606 courses 17903976 horaires · 23 zones · https://gtfs.ovapi.nl/nl/gtfs-nl.zip
+04:14:35 OK lu 18 Mo · 2821 arrêts 31638 courses 667520 horaires · 7 zones · https://download.data.public.lu/resources/horaires-et-arrets-des-transport-publics-gtfs/20261224-060736/gtfs-20261223-20270702.zip
+04:15:54 OK ch 140 Mo · 65909 arrêts 1227077 courses 19958400 horaires · 25 zones · https://data.opentransportdata.swiss/en/dataset/timetable-2027-gtfs2020/permalink
+04:15:56 OK de-fv 1 Mo · 1680 arrêts 7945 courses 81298 horaires  · https://download.gtfs.de/germany/fv_free/latest.zip
+04:16:00 OK de-rv 9 Mo · 16550 arrêts 87796 courses 1343932 horaires  · https://download.gtfs.de/germany/rv_free/latest.zip
+04:19:33 OK de 275 Mo · 434579 arrêts 1971971 courses 42785252 horaires · 129 zones · https://download.gtfs.de/germany/nv_free/latest.zip
+04:19:35 OK es-renfe 1 Mo · 1006 arrêts 4826 courses 44753 horaires  · https://ssl.renfe.com/gtransit/Fichero_AV_LD/google_transit.zip
+04:19:57 OK es-cercanias 16 Mo · 925 arrêts 129458 courses 1802691 horaires  · https://ssl.renfe.com/ftransit/Fichero_CER_FOMENTO/fomento_transit.zip
+04:20:03 OK es-emtmad 21 Mo · 4939 arrêts 87827 courses 2236679 horaires  · https://crtm.maps.arcgis.com/sharing/rest/content/items/868df0e58fca47e79b942902dffd7da0/data
+04:20:23 OK pt-carris 50 Mo · 2352 arrêts 92647 courses 2601294 horaires  · https://gateway.carris.pt/gateway/gtfs/api/v2.8/GTFS
+04:20:24 Terminé : 10 réseaux, 0 en échec, 89425795 horaires, 7196 carreaux
+2445297 n/ch-rail/net.json.gz
+2300635 n/de-93_8/net.json.gz
+2156300 n/nl-94_5/net.json.gz
+1789208 n/pt-carris/net.json.gz
+1547058 n/de-rv/net.json.gz
+1511387 n/nl-94_6/net.json.gz
+1326692 n/es-emtmad/net.json.gz
+1322959 n/lu-90_7/net.json.gz
+1254162 n/nl-95_5/net.json.gz
+1229941 n/ch-86_10/net.json.gz
+1203548 n/de-95_15/net.json.gz
+977373 n/de-97_11/net.json.gz
+934665 n/ch-85_8/net.json.gz
+885991 n/ch-84_7/net.json.gz
+858401 n/ch-85_10/net.json.gz
+796119 n/de-93_7/net.json.gz
+795402 n/de-88_10/net.json.gz
+791247 n/de-87_13/net.json.gz
+782646 n/de-92_8/net.json.gz
+708135 n/nl-96_7/net.json.gz
+683261 n/nl-rail/net.json.gz
+650957 n/de-91_10/net.json.gz
+618531 n/de-94_10/net.json.gz
+614990 n/nl-96_6/net.json.gz
+611777 n/ch-86_9/net.json.gz
+611440 n/es-cercanias/net.json.gz
+564001 n/ch-85_9/net.json.gz
+527408 n/de-93_14/net.json.gz
+511485 n/nl-93_6/net.json.gz
+477443 n/de-90_9/net.json.gz
+453806 n/ch-86_8/net.json.gz
+450806 n/de-92_7/net.json.gz
+436672 n/ch-83_10/net.json.gz
+430313 n/de-93_9/net.json.gz
+429125 n/de-88_11/net.json.gz
+423401 n/nl-95_6/net.json.gz
+406120 n/de-89_10/net.json.gz
+405035 n/de-90_10/net.json.gz
+394156 n/de-94_9/net.json.gz
+392493 n/de-95_11/net.json.gz
