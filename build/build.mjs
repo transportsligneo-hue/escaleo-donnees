@@ -321,6 +321,7 @@ async function buildNetwork(key, buf, info, grid, opts = {}) {
       let q = i + 1; while (q < times.length && times[q] < 0) q++;
       times[i] = p >= 0 && q < times.length ? Math.round(times[p] + (times[q] - times[p]) * (i - p) / (q - p)) : p >= 0 ? times[p] : q < times.length ? times[q] : 0;
     }
+    if (opts.op && times.some((x, i) => i && x < times[i - 1])) continue; // horaire incohérent dans la source
     const t0 = times[0] + (opts.decale || 0), off = times.map((x) => x - times[0]);
     const k = tr.r + '|' + ids.join(',') + '|' + off.join(',');
     let pi = patKey.get(k);

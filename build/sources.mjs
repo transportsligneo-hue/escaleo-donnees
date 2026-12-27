@@ -10,16 +10,22 @@ export function netex(xml, o = {}) {
   const stops = [], lignes = new Map(), pat = new Map(), per = new Map(), jours = new Map();
   for (const [id, b] of blocs('ScheduledStopPoint')) stops.push([q(id), q(un(b, 'Name')), un(b, 'Latitude'), un(b, 'Longitude')].join(','));
   for (const [id, b] of blocs('Line')) lignes.set(id, [o.ligne || un(b, 'ShortName') || un(b, 'PublicCode') || un(b, 'Name'), un(b, 'Name'), /bus|coach/.test(un(b, 'TransportMode')) ? 3 : 2]);
-  for (const [id, b] of blocs('ServiceJourneyPattern')) { const S = []; for (const m of b.matchAll(/<ScheduledStopPointRef ref="([^"]+)"|<ScheduledStopPointRef [^>]*?ref="([^"]+)"/g)) S.push(m[1] || m[2]); pat.set(id, [ref(b, 'LineRef'), S]); }
+  for (const [id, b] of blocs('ServiceJourneyPattern')) {
+    const P = new Map(); let n = 0;
+    for (const x of b.split('<StopPointInJourneyPattern ').slice(1)) { const t = x.slice(0, x.indexOf('>')), i = (/(?:^|\s)id="([^"]+)"/.exec(t) || [])[1], o = +(/order="(\d+)"/.exec(t) || [])[1] || ++n; P.set(i, [o, ref(x, 'ScheduledStopPointRef')]); }
+    pat.set(id, [ref(b, 'LineRef'), P]);
+  }
   for (const [id, b] of blocs('UicOperatingPeriod')) per.set(id, [un(b, 'FromDate').slice(0, 10), un(b, 'ValidDayBits')]);
   for (const [, b] of blocs('DayTypeAssignment')) { const d = ref(b, 'DayTypeRef'); (jours.get(d) || jours.set(d, []).get(d)).push(ref(b, 'OperatingPeriodRef')); }
   const trips = [], times = [], cal = [], vus = new Set(), t0 = Date.now() - 3 * 864e5, t1 = Date.now() + 76 * 864e5;
   for (const [id, b] of blocs('ServiceJourney')) {
     const p = pat.get(ref(b, 'ServiceJourneyPatternRef')), svc = ref(b, 'DayTypeRef'); if (!p) continue;
     if (!vus.has(svc)) { vus.add(svc); const S = new Set(); for (const k of jours.get(svc) || []) { const [d, bits] = per.get(k) || []; if (!d) continue; const D = Date.parse(d + 'T12:00:00Z'); for (let i = 0; i < bits.length; i++) if (bits[i] === '1') { const x = D + i * 864e5; if (x > t0 && x < t1) S.add(new Date(x).toISOString().slice(0, 10).replace(/-/g, '')); } } for (const d of S) cal.push(q(svc) + ',' + d + ',1'); }
-    const T = b.split('<TimetabledPassingTime ').slice(1); if (T.length < 2 || T.length !== p[1].length) continue;
-    let n = 0; const H = (x, t) => { const h = un(x, t); if (!h) return ''; const j = +un(x, t.replace('Time', 'DayOffset')) || 0; return (+h.slice(0, 2) + 24 * j) + h.slice(2); };
-    for (const x of T) { const a = H(x, 'ArrivalTime'), d = H(x, 'DepartureTime'); times.push([q(id), a || d, d || a, q(p[1][n]), ++n].join(',')); }
+    const H = (x, t) => { const h = un(x, t); if (!h) return ''; const j = +un(x, t.replace('Time', 'DayOffset')) || 0; return (+h.slice(0, 2) + 24 * j) + h.slice(2); };
+    // chaque horaire est relié à son arrêt par sa référence, puis remis dans l'ordre du parcours
+    const T = b.split('<TimetabledPassingTime ').slice(1).map((x) => { const P = p[1].get(ref(x, 'StopPointInJourneyPatternRef')), a = H(x, 'ArrivalTime'), d = H(x, 'DepartureTime'); return P && (a || d) ? [P[0], P[1], a || d, d || a] : null; }).filter(Boolean).sort((x, y) => x[0] - y[0]);
+    if (T.length < 2) continue;
+    T.forEach((x, n) => times.push([q(id), x[2], x[3], q(x[1]), n + 1].join(',')));
     trips.push([q(id), q(p[0]), q(svc), q(un(b, 'Name'))].join(','));
   }
   return {
