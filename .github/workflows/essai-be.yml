@@ -1,0 +1,34 @@
+name: Essai Europe
+on:
+  push:
+    branches: [essai-europe]
+permissions:
+  contents: write
+jobs:
+  essai:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: |
+          mkdir -p out && cd out
+          for u in https://files.mobilitydatabase.org/feeds_v2.csv https://bit.ly/catalogs-csv https://storage.googleapis.com/storage/v1/b/mdb-csv/o/sources.csv?alt=media; do curl -fsSL --max-time 120 -o cat.csv "$u" && echo "OK $u" >> log.txt && break || echo "KO $u" >> log.txt; done
+          t(){ curl -sSL --max-time 60 -r 0-300000 -A 'Escaleo/0.2' -o "$1" -w "$1 %{http_code} %{content_type} %{size_download} $2\n" "$2" >> log.txt 2>&1 || echo "KO $2" >> log.txt; }
+          t es-carb "https://sedeaplicaciones.minetur.gob.es/ServiciosRESTCarburantes/PreciosCarburantes/EstacionesTerrestres/"
+          t it-prix "https://www.mimit.gov.it/images/exportCSV/prezzo_alle_8.csv"
+          t it-stations "https://www.mimit.gov.it/images/exportCSV/anagrafica_impianti_attivi.csv"
+          t at-carb "https://api.e-control.at/sprit/1.0/search/gas-stations/by-address?latitude=48.2085&longitude=16.3721&fuelType=DIE&includeClosed=false"
+          t pt-carb "https://precoscombustiveis.dgeg.gov.pt/api/PrecoComb/PesquisarPostos?idsTiposComb=2101&qtdPorPagina=5&pagina=1"
+          t nl-bornes "https://opendata.ndw.nu/charging_point_locations_ocpi.json.gz"
+          t ch-bornes "https://data.geo.admin.ch/ch.bfe.ladestellen-elektromobilitaet/data/ch.bfe.ladestellen-elektromobilitaet.json"
+          t de-bornes "https://data.bundesnetzagentur.de/Bundesnetzagentur/DE/Fachthemen/ElektrizitaetundGas/E-Mobilitaet/Ladesaeulenregister.csv"
+          t de-page "https://www.bundesnetzagentur.de/DE/Fachthemen/ElektrizitaetundGas/E-Mobilitaet/start.html"
+          t tfl "https://api.tfl.gov.uk/Line/Mode/tube,dlr,elizabeth-line,overground/Route"
+          t tfl-horaire "https://api.tfl.gov.uk/Line/victoria/Timetable/940GZZLUVIC"
+          t gb-carb "https://www.gov.uk/guidance/access-fuel-price-data"
+          for f in *; do case "$f" in log.txt|cat.csv) ;; *) head -c 6000 "$f" > "$f.txt"; rm "$f";; esac; done
+          git init -q -b essai-eu-data && git config user.name escaleo-bot && git config user.email escaleo-bot@users.noreply.github.com
+          git add -A && git commit -qm essai && git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" essai-eu-data
