@@ -296,6 +296,13 @@ async function buildNetwork(key, buf, info, grid, opts = {}) {
     (dates[d] = dates[d] || {})[i] = +g('exception_type');
   });
 
+  // jours ouvrés sans aucun métro dans le fichier officiel (TMB : les vendredis de janvier 2027) : on reprend l'horaire de la veille
+  if (opts.comble) {
+    const met = new Set(); for (const t of trips) if (+routes[t.r][4] === 1) met.add(t.s);
+    const vie = (d) => [...met].filter((i) => { const e = (dates[d] || {})[i]; if (e) return e === 1; const w = week[i]; return !!w && d >= w[1] && d <= w[2] && w[0][(new Date(Date.UTC(+d.slice(0, 4), +d.slice(4, 6) - 1, +d.slice(6))).getUTCDay() + 6) % 7] === '1'; });
+    let veille = []; for (let k = -2; k <= 75; k++) { const D = new Date(+now + k * 864e5), d = ymd(D), v = vie(d); if (!v.length && veille.length && D.getUTCDay() % 6) { dates[d] = dates[d] || {}; for (const i of veille) dates[d][i] = 1; console.log('comblé', d); } else if (v.length) veille = v; }
+  }
+
   // métros à fréquence (frequencies.txt) : une course type répétée toutes les n secondes
   const freq = new Map(); if (opts.op) table(text(f['frequencies.txt']), (g) => { const a = sec(g('start_time')), b = sec(g('end_time')), h = +g('headway_secs'); if (a !== null && b > a && h >= 30) (freq.get(g('trip_id')) || freq.set(g('trip_id'), []).get(g('trip_id'))).push([a, b, h]); });
 
@@ -573,7 +580,7 @@ const main = async () => {
     { key: 'it-italo', name: 'Italo · trains à grande vitesse', offer: 'Italo', pays: 'IT', licence: 'NAP Italia (CCISS)', source: 'netex', netex: { nom: 'Italo', ligne: 'Italo', couleur: '9E1B32' }, urls: ['https://www.cciss.it/nap/mmtis/public/api/v1/download/blob/Asset/1814124/checkedResource'] },
     { key: 'gb-tfl', name: 'Transport for London', offer: 'TfL', pays: 'GB', licence: 'TfL open data', source: 'tfl', decale: 3600, urls: ['https://api.tfl.gov.uk'] },
     // clés gratuites, rangées dans les secrets GitHub (jamais écrites dans les fichiers publiés) ; sans clé, la ligne est sautée
-    { key: 'es-tmb', name: 'TMB · métro et bus de Barcelone', offer: 'TMB', pays: 'ES', licence: 'TMB open data', urls: ['https://files.mobilitydatabase.org/mdb-2359/latest.zip'] },
+    { key: 'es-tmb', name: 'TMB · métro et bus de Barcelone', offer: 'TMB', pays: 'ES', licence: 'TMB open data', comble: 1, urls: ['https://files.mobilitydatabase.org/mdb-2359/latest.zip'] },
     { key: 'se', name: 'Suède', offer: '', pays: 'SE', licence: 'cc0 Trafiklab', decoupe: 1, sauf: /flixbus/i, urls: ['https://api.transitous.org/gtfs/se_Trafiklab.gtfs.zip'] },
     { key: 'es-bilbobus', name: 'Bilbobus', offer: 'Bilbobus', pays: 'ES', licence: 'NAP España', cle: 1, urls: process.env.NAP_ES_KEY ? ['https://nap.transportes.gob.es/api/Fichero/download/1460'] : [] },
     { key: 'es-dbus', name: 'dBus', offer: 'dBus', pays: 'ES', licence: 'NAP España', cle: 1, urls: process.env.NAP_ES_KEY ? ['https://nap.transportes.gob.es/api/Fichero/download/1196'] : [] },
@@ -673,7 +680,7 @@ const main = async () => {
       const res = await fetch(u, { headers: /nap\.transportes/.test(u) ? { ...UA, ApiKey: process.env.NAP_ES_KEY } : /tramalicante/.test(u) ? { 'User-Agent': 'Mozilla/5.0' } : UA, redirect: 'follow', signal: AbortSignal.timeout(900000) });
       if (!res.ok) throw new Error('HTTP ' + res.status);
       const buf = Buffer.from(await res.arrayBuffer());
-      const st = await buildNetwork(v.key, buf, v, grid, { sansRails: true, op: true, decoupe: v.decoupe, decale: v.decale, sauf: v.sauf, prolonge: v.prolonge, sansLigne: v.sansLigne });
+      const st = await buildNetwork(v.key, buf, v, grid, { sansRails: true, op: true, decoupe: v.decoupe, decale: v.decale, sauf: v.sauf, prolonge: v.prolonge, sansLigne: v.sansLigne, comble: v.comble });
       if (!st.trips) throw new Error('aucune course à venir');
       total += st.rows; ok++; fait = true;
       const fiche = (key, name, offer, x) => nets.push({ key, name, offer, scolaire: false, area: v.name, publisher: offer || v.name, licence: v.licence, page: '', resource: v.cle ? u.split('?')[0] : u, ...(v.lib ? { lib: v.lib } : {}), rt: DIRECT[v.key] || [], rtTitles: [], pays: v.pays, ...x });
