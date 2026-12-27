@@ -40,5 +40,8 @@ async function lit(slug, range) {
 }
 await lit('tarifs-tgv-inoui-et-ouigo', (t) => (/classique/.test(t) ? 'cla' : /ouigo/.test(t) ? 'ouigo' : 'tgv'));
 await lit('tarifs-intercites', (t) => (/nuit/.test(t) ? 'nuit' : 'ic'));
+{ const S = {}; for (const q of ['tarifs ter', 'tarif ter region', 'tarification ter']) for (let p = 1; p < 4; p++) { const d = await (await prends(API + '?q=' + encodeURIComponent(q) + '&page_size=50&page=' + p)).json().catch(() => ({})); for (const x of d.data || []) if (/tarif/i.test(x.title) && /ter|train|car|region/i.test(x.title)) S[x.slug] = x; if (!d.next_page) break; }
+  for (const x of Object.values(S)) { console.log('##', x.slug, '|', x.title, '|', (x.organization || {}).name, '|', x.last_modified, '|', x.license, '|', x.archived); console.log('   ', String(x.description).replace(/\s+/g, ' ').slice(0, 260)); 
+    if (!/ter/i.test(x.title)) continue; for (const r of (x.resources || []).filter((r) => /csv/i.test(r.format || ''))) { try { const L = lignes((await (await prends(r.url)).text()).replace(/^\uFEFF/, '')); console.log('   csv', r.last_modified, r.url, L.length); for (const l of L.slice(0, 4)) console.log('     ', l.join(' | ').slice(0, 400)); const H = L[0]; H.forEach((h, c) => { const v = {}; for (const l of L.slice(1)) v[l[c]] = (v[l[c]] || 0) + 1; const k = Object.keys(v); if (k.length < 14) console.log('      =', h, JSON.stringify(v).slice(0, 700)); }); } catch (e) { console.log('   raté', e.message); } } } }
 fs.mkdirSync('sortie', { recursive: true }); fs.writeFileSync('sortie/prix.json', JSON.stringify(R));
 console.log(Object.fromEntries(Object.entries(R).map(([k, v]) => [k, typeof v === 'string' ? v : Object.keys(v).length])));
