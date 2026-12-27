@@ -10,18 +10,19 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
       - env:
-          NODE_OPTIONS: --max-old-space-size=6144
-          ONLY: be-
+          NODE_OPTIONS: --max-old-space-size=13000
+          ONLY: '^pays '
+          ESSAI: '1'
         run: node build/build.mjs 2>&1 | tee /tmp/log.txt
       - run: |
-          mkdir -p out && cd out && cp /tmp/log.txt . && du -sh . n/* >> log.txt
+          mkdir -p out && cd out && cp /tmp/log.txt . && du -sh . && ls -laS n/*/net.json.gz | head -40 | awk '{print $5,$9}' >> log.txt
           git init -q -b essai-be-data && git config user.name escaleo-bot && git config user.email escaleo-bot@users.noreply.github.com
           git add -A && git commit -qm essai
           git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" essai-be-data
