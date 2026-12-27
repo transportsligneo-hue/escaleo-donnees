@@ -18,8 +18,7 @@ jobs:
           node-version: 22
       - env:
           NODE_OPTIONS: --max-old-space-size=13000
-          ONLY: '^pays '
-          ESSAI: '1'
+          ONLY: '^pays (de|es|lu|pt|ch|nl)'
         run: node build/build.mjs 2>&1 | tee /tmp/log.txt
       - run: |
           mkdir -p out && cd out && cp /tmp/log.txt . && du -sh . && ls -laS n/*/net.json.gz | head -40 | awk '{print $5,$9}' >> log.txt
