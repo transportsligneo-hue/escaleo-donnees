@@ -4,7 +4,8 @@
 //   networks.json             liste des réseaux (nom, zone, temps réel, licence, éditeur)
 //   n/<réseau>/net.json.gz    lignes, arrêts, parcours (arrêts + temps), courses, calendrier
 //   g/<lat>_<lon>.json        arrêts de France par carreau de 0,1° pour retrouver les arrêts proches
-import { inflateRawSync, createInflateRaw, gzipSync } from 'node:zlib';
+import { inflateRawSync, createInflateRaw, gzipSync, gunzipSync } from 'node:zlib';
+import { netex, tfl } from './sources.mjs';
 import { writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { Readable } from 'node:stream';
 
@@ -244,7 +245,7 @@ async function snapRail(pats, routes, stops, shapes, segs) {
 // ---------- un réseau ----------
 const TYPE = (t) => t < 100 ? t : t < 200 ? 2 : t < 300 ? 3 : t < 400 ? 2 : t < 700 ? 1 : t < 900 ? 3 : t < 1000 ? 0 : t < 1300 ? 4 : t < 1400 ? 6 : t < 1500 ? 7 : 3; // types détaillés -> tram, métro, train, bus, bateau…
 async function buildNetwork(key, buf, info, grid, opts = {}) {
-  const f = entries(buf);
+  const f = opts.fichiers || entries(buf);
   if (!f['stops.txt'] || !f['stop_times.txt'] || !f['trips.txt']) throw new Error('GTFS incomplet');
   let tz = 'Europe/Paris';
   const AG = new Map(); table(text(f['agency.txt']), (g) => { if (g('agency_timezone')) tz = g('agency_timezone'); AG.set(g('agency_id'), g('agency_name')); });
@@ -265,7 +266,7 @@ async function buildNetwork(key, buf, info, grid, opts = {}) {
     if (opts.sauf && opts.sauf.test(AG.get(g('agency_id')) || '')) return; // déjà dans un autre jeu de données
     routeIdx.set(g('route_id'), routes.length);
     const c = (g('route_color') || '').replace('#', ''), t = (g('route_text_color') || '').replace('#', '');
-    routes.push([g('route_short_name') || g('route_long_name') || '?', g('route_long_name'), /^[0-9a-f]{6}$/i.test(c) ? c : '', /^[0-9a-f]{6}$/i.test(t) ? t : '', g('route_type') === '' ? 3 : opts.op ? TYPE(+g('route_type')) : +g('route_type'), ...(opts.op ? [AG.get(g('agency_id')) || (AG.size === 1 ? [...AG.values()][0] : '')] : [])]);
+    routes.push([g('route_short_name') || g('route_long_name') || '?', g('route_long_name'), /^[0-9a-f]{6}$/i.test(c) ? c : '', /^[0-9a-f]{6}$/i.test(t) ? t : '', g('route_type') === '' ? 3 : opts.op ? (/Greater Anglia/.test(AG.get(g('agency_id')) || '') && g('route_type') === '4' ? 2 : TYPE(+g('route_type'))) : +g('route_type'), ...(opts.op ? [AG.get(g('agency_id')) || (AG.size === 1 ? [...AG.values()][0] : '')] : [])]);
   });
   const hsIdx = new Map(), hs = [];
   const H = (s) => { let i = hsIdx.get(s); if (i === undefined) { i = hs.length; hsIdx.set(s, i); hs.push(s); } return i; };
@@ -292,6 +293,9 @@ async function buildNetwork(key, buf, info, grid, opts = {}) {
     const i = svcIdx.get(g('service_id')), d = g('date'); if (i === undefined || d < lo || d > hi) return;
     (dates[d] = dates[d] || {})[i] = +g('exception_type');
   });
+
+  // métros à fréquence (frequencies.txt) : une course type répétée toutes les n secondes
+  const freq = new Map(); if (opts.op) table(text(f['frequencies.txt']), (g) => { const a = sec(g('start_time')), b = sec(g('end_time')), h = +g('headway_secs'); if (a !== null && b > a && h >= 30) (freq.get(g('trip_id')) || freq.set(g('trip_id'), []).get(g('trip_id'))).push([a, b, h]); });
 
   // horaires : regroupés par course
   let rows = 0;
@@ -321,7 +325,8 @@ async function buildNetwork(key, buf, info, grid, opts = {}) {
     const k = tr.r + '|' + ids.join(',') + '|' + off.join(',');
     let pi = patKey.get(k);
     if (pi === undefined) { pi = pats.length; patKey.set(k, pi); pats.push([tr.r, ids, off]); patShape.push(tr.sh); }
-    tout.push([pi, t0, tr.s, tr.h, tr.id]);
+    if (freq.has(tr.id)) for (const [a, b, h] of freq.get(tr.id)) for (let t = a; t < b; t += h) tout.push([pi, t + (opts.decale || 0), tr.s, tr.h, tr.id]);
+    else tout.push([pi, t0, tr.s, tr.h, tr.id]);
     ids.forEach((i) => used.add(i));
     tr.st = null;
   }
@@ -373,15 +378,15 @@ async function buildNetwork(key, buf, info, grid, opts = {}) {
   // « Hauptbahnhof » tout court : on reprend le nom de la même gare écrit en entier (Nürnberg Hbf…)
   if (opts.op) { const G = keptStops.filter((s) => /.{3,} (Hbf|Hauptbahnhof)/.test(s[1])); for (const s of keptStops) if (/^(Hauptbahnhof|Hbf)$/.test(s[1])) { const q = G.find((x) => Math.abs(x[2] - s[2]) < 0.006 && Math.abs(x[3] - s[3]) < 0.009); if (q) s[1] = q[1]; } }
   const net = { v: 2, tz, routes, stops: keptStops, pats, shapes, segs, trips: tout, hs, cal: { w: week, d: dates } };
-  if (opts.decoupe) return decouper(key, net, grid, rows);
+  if (opts.decoupe) return decouper(key, net, grid, rows, opts.decoupe);
   return ecrire(key, net, grid, rows);
 }
 // un pays entier est trop lourd à charger pour un seul trajet : les trains d'un côté, le reste par zone d'environ 60 km
-function decouper(base, net, grid, rows) {
+function decouper(base, net, grid, rows, f = 1) {
   const G = new Map(), rail = (t) => t === 2 || (t >= 100 && t <= 117);
   net.pats.forEach((p, pi) => {
     let z = 'rail';
-    if (!rail(net.routes[p[0]][4])) { let la = 0, lo = 0; for (const i of p[1]) { la += net.stops[i][2]; lo += net.stops[i][3]; } z = Math.floor(la / p[1].length / 0.55) + '_' + Math.floor(lo / p[1].length / 0.85); }
+    if (!rail(net.routes[p[0]][4])) { let la = 0, lo = 0; for (const i of p[1]) { la += net.stops[i][2]; lo += net.stops[i][3]; } z = Math.floor(la / p[1].length / 0.55 / f) + '_' + Math.floor(lo / p[1].length / 0.85 / f); }
     (G.get(z) || G.set(z, []).get(z)).push(pi);
   });
   const par = new Map(); net.trips.forEach((t) => { (par.get(t[0]) || par.set(t[0], []).get(t[0])).push(t); });
@@ -537,23 +542,113 @@ const main = async () => {
     { key: 'it-rome', name: 'ATAC Rome', offer: 'ATAC', pays: 'IT', licence: 'cc-by', urls: ['https://romamobilita.it/sites/default/files/rome_static_gtfs.zip', 'https://romamobilita.it/wp-content/uploads/drupal/rome_static_gtfs.zip'] },
     { key: 'at-vienne', name: 'Wiener Linien · Vienne', offer: 'Wiener Linien', pays: 'AT', licence: 'cc-by-4.0', urls: ['http://www.wienerlinien.at/ogd_realtime/doku/ogd/gtfs/gtfs.zip', 'https://www.wienerlinien.at/ogd_realtime/doku/ogd/gtfs/gtfs.zip'] },
     { key: 'pt-carris', name: 'Carris · Lisbonne', offer: 'Carris', pays: 'PT', licence: 'cc0', decale: 3600, urls: ['https://gateway.carris.pt/gateway/gtfs/api/v2.8/GTFS'] },
+    { key: 'it-trenitalia', name: 'Trenitalia · trains d’Italie', offer: 'Trenitalia', pays: 'IT', licence: 'NAP Italia (CCISS)', source: 'netex', netex: { nom: 'Trenitalia' }, urls: ['https://www.cciss.it/nap/mmtis/public/api/v1/download/blob/Asset/1080596/checkedResource'] },
+    { key: 'it-italo', name: 'Italo · trains à grande vitesse', offer: 'Italo', pays: 'IT', licence: 'NAP Italia (CCISS)', source: 'netex', netex: { nom: 'Italo', ligne: 'Italo', couleur: '9E1B32' }, urls: ['https://www.cciss.it/nap/mmtis/public/api/v1/download/blob/Asset/1814124/checkedResource'] },
+    { key: 'gb-tfl', name: 'Transport for London', offer: 'TfL', pays: 'GB', licence: 'TfL open data', source: 'tfl', decale: 3600, urls: ['https://api.tfl.gov.uk'] },
+    // clés gratuites, rangées dans les secrets GitHub (jamais écrites dans les fichiers publiés) ; sans clé, la ligne est sautée
+    { key: 'es-tmb', name: 'TMB · métro et bus de Barcelone', offer: 'TMB', pays: 'ES', licence: 'TMB open data', cle: 1, urls: process.env.TMB_APP_KEY ? [`https://api.tmb.cat/v1/static/datasets/gtfs.zip?app_id=${process.env.TMB_APP_ID}&app_key=${process.env.TMB_APP_KEY}`] : [] },
+    { key: 'se', name: 'Suède', offer: '', pays: 'SE', licence: 'cc0', cle: 1, decoupe: 1, urls: process.env.TRAFIKLAB_KEY ? [`https://opendata.samtrafiken.se/gtfs-sweden/sweden.zip?key=${process.env.TRAFIKLAB_KEY}`] : [] },
+    { key: 'es-bilbobus', name: 'Bilbobus', offer: 'Bilbobus', pays: 'ES', licence: 'NAP España', cle: 1, urls: process.env.NAP_ES_KEY ? ['https://nap.transportes.gob.es/api/Fichero/download/1460'] : [] },
+    { key: 'es-dbus', name: 'dBus', offer: 'dBus', pays: 'ES', licence: 'NAP España', cle: 1, urls: process.env.NAP_ES_KEY ? ['https://nap.transportes.gob.es/api/Fichero/download/1196'] : [] },
+    { key: 'es-euskotren', name: 'Euskotren', offer: 'Euskotren', pays: 'ES', licence: 'NAP España', cle: 1, urls: process.env.NAP_ES_KEY ? ['https://nap.transportes.gob.es/api/Fichero/download/1263'] : [] },
+    { key: 'es-pamplona', name: 'TCC Pamplona', offer: 'TCC Pamplona', pays: 'ES', licence: 'NAP España', cle: 1, urls: process.env.NAP_ES_KEY ? ['https://nap.transportes.gob.es/api/Fichero/download/1177'] : [] },
+    { key: 'es-cordoue', name: 'AUCORSA', offer: 'AUCORSA', pays: 'ES', licence: 'NAP España', cle: 1, urls: process.env.NAP_ES_KEY ? ['https://nap.transportes.gob.es/api/Fichero/download/1573'] : [] },
+    { key: 'es-andalousie', name: 'Consorcios de Andalucía', offer: 'Consorcios de Andalucía', pays: 'ES', licence: 'NAP España', cle: 1, decoupe: 1, urls: process.env.NAP_ES_KEY ? ['https://nap.transportes.gob.es/api/Fichero/download/1562'] : [] },
+    { key: 'es-grenade', name: 'Rober Granada', offer: 'Rober Granada', pays: 'ES', licence: 'NAP España', cle: 1, urls: process.env.NAP_ES_KEY ? ['https://nap.transportes.gob.es/api/Fichero/download/1564'] : [] },
+    { key: 'es-metrograna', name: 'Metro de Granada', offer: 'Metro de Granada', pays: 'ES', licence: 'NAP España', cle: 1, urls: process.env.NAP_ES_KEY ? ['https://nap.transportes.gob.es/api/Fichero/download/1568'] : [] },
+    { key: 'es-seville', name: 'TUSSAM', offer: 'TUSSAM', pays: 'ES', licence: 'NAP España', cle: 1, urls: process.env.NAP_ES_KEY ? ['https://nap.transportes.gob.es/api/Fichero/download/1567'] : [] },
+    { key: 'es-metrosev', name: 'Metro de Sevilla', offer: 'Metro de Sevilla', pays: 'ES', licence: 'NAP España', cle: 1, urls: process.env.NAP_ES_KEY ? ['https://nap.transportes.gob.es/api/Fichero/download/1583'] : [] },
+    { key: 'es-zaragoza', name: 'Avanza Zaragoza', offer: 'Avanza Zaragoza', pays: 'ES', licence: 'NAP España', cle: 1, urls: process.env.NAP_ES_KEY ? ['https://nap.transportes.gob.es/api/Fichero/download/1176'] : [] },
+    { key: 'es-tramzgz', name: 'Tranvía de Zaragoza', offer: 'Tranvía de Zaragoza', pays: 'ES', licence: 'NAP España', cle: 1, urls: process.env.NAP_ES_KEY ? ['https://nap.transportes.gob.es/api/Fichero/download/1687'] : [] },
+    { key: 'es-madinter', name: 'Autobuses interurbanos · Madrid', offer: 'Interurbanos Madrid', pays: 'ES', licence: 'Powered by CRTM', urls: ['https://www.arcgis.com/sharing/rest/content/items/885399f83408473c8d815e40c5e702b7/data'] },
+    { key: 'es-madurb', name: 'Autobuses urbanos · Madrid', offer: 'Urbanos Madrid', pays: 'ES', licence: 'Powered by CRTM', urls: ['https://www.arcgis.com/sharing/rest/content/items/357e63c2904f43aeb5d8a267a64346d8/data'] },
+    { key: 'es-madleger', name: 'Metro Ligero · Madrid', offer: 'Metro Ligero', pays: 'ES', licence: 'Powered by CRTM', urls: ['https://www.arcgis.com/sharing/rest/content/items/aaed26cc0ff64b0c947ac0bc3e033196/data'] },
+    { key: 'es-amb', name: 'AMB · bus de Barcelone', offer: 'AMB', pays: 'ES', licence: 'AMB dades obertes', urls: ['https://www.ambmobilitat.cat/OpenData/google_transit.zip'] },
+    { key: 'es-trambaix', name: 'TRAM Barcelona · Trambaix', offer: 'TRAM Barcelona', pays: 'ES', licence: 'TRAM open data', urls: ['https://opendata.tram.cat/GTFS/zip/TBX.zip'] },
+    { key: 'es-trambesos', name: 'TRAM Barcelona · Trambesòs', offer: 'TRAM Barcelona', pays: 'ES', licence: 'TRAM open data', urls: ['https://opendata.tram.cat/GTFS/zip/TBS.zip'] },
+    { key: 'es-fgc', name: 'FGC · trains et métro de Catalogne', offer: 'FGC', pays: 'ES', licence: 'cc-by-4.0', urls: ['https://www.fgc.cat/google/google_transit.zip'] },
+    { key: 'es-catbus', name: 'Autobusos interurbans · Catalogne', offer: '', pays: 'ES', licence: 'Generalitat de Catalunya', decoupe: 1, urls: ['https://territori.gencat.cat/web/.content/home/serveis/visors-cartografia/bases-cartografiques/infraestructures-mobilitat/autobusos-interurbans/busos-interurbans-GTFS.zip'] },
+    { key: 'es-emtval', name: 'EMT Valencia', offer: 'EMT Valencia', pays: 'ES', licence: 'cc-by-4.0', urls: ['https://opendata.vlci.valencia.es/dataset/ab058cf8-ad3e-4d9c-ac89-0c6367ecf351/resource/c81b69e6-c082-44dc-acc6-66fc417b4e66/download/google_transit.zip'] },
+    { key: 'es-metroval', name: 'Metrovalencia', offer: 'Metrovalencia', pays: 'ES', licence: 'FGV datos abiertos', urls: ['https://www.metrovalencia.es/google_transit_feed/google_transit.zip'] },
+    { key: 'es-tramalic', name: 'TRAM Alicante', offer: 'TRAM Alicante', pays: 'ES', licence: 'FGV datos abiertos', urls: ['https://www.tramalicante.es/google_transit_feed/google_transit.zip'] },
+    { key: 'es-valinter', name: 'Autobuses · Comunitat Valenciana', offer: '', pays: 'ES', licence: 'cc-by-4.0', decoupe: 1, urls: ['https://gvinterbus.gva.es/estatico/gtfs.zip'] },
+    { key: 'es-bilbao', name: 'Metro Bilbao', offer: 'Metro Bilbao', pays: 'ES', licence: 'cc-by-4.0', urls: ['https://ctb-gtfs.s3.eu-south-2.amazonaws.com/metrobilbao.zip'] },
+    { key: 'es-malaga', name: 'EMT Málaga', offer: 'EMT Málaga', pays: 'ES', licence: 'cc-by-4.0', urls: ['https://gtfs.emtmalaga.es/GTFS/google_transit.zip'] },
+    { key: 'es-metromalaga', name: 'Metro de Málaga', offer: 'Metro de Málaga', pays: 'ES', licence: 'open data', urls: ['https://metromalaga.es/GTFS/GTFS_METRO_MALAGA.zip'] },
+    { key: 'es-palma', name: 'EMT Palma', offer: 'EMT Palma', pays: 'ES', licence: 'open data', urls: ['https://github.com/emtpalma/Open-Data/raw/master/lineas-paradas-horarios-gtfs.zip'] },
+    { key: 'es-mallorca', name: 'TIB Mallorca', offer: 'TIB', pays: 'ES', licence: 'open data', urls: ['https://www.tib.org/documents/20124/478141/ctm-mallorca-es.zip'] },
+    { key: 'es-vitoria', name: 'TUVISA Vitoria', offer: 'TUVISA', pays: 'ES', licence: 'cc-by-3.0', urls: ['https://www.vitoria-gasteiz.org/we001/http/vgTransit/google_transit.zip'] },
+    { key: 'es-vigo', name: 'Vitrasa · Vigo', offer: 'Vitrasa', pays: 'ES', licence: 'open data', urls: ['https://datos.vigo.org/data/transporte/gtfs_vigo.zip'] },
+    { key: 'es-tenerife', name: 'TITSA Tenerife', offer: 'TITSA', pays: 'ES', licence: 'open data', decale: 3600, urls: ['https://www.titsa.com/Google_transit.zip'] },
+    { key: 'it-trenord', name: 'Trenord · Lombardie', offer: 'Trenord', pays: 'IT', licence: 'cc0', urls: ['https://www.dati.lombardia.it/download/3z4k-mxz9/application%2Fzip'] },
+    { key: 'it-gest', name: 'Tramvia di Firenze', offer: 'GEST', pays: 'IT', licence: 'cc-by-4.0', urls: ['https://dati.toscana.it/dataset/8bb8f8fe-fe7d-41d0-90dc-49f2456180d1/resource/1f62d551-65f4-49f8-9a99-e19b02077be3/download/gest.gtfs'] },
+    { key: 'it-toscane', name: 'Autolinee Toscane', offer: 'Autolinee Toscane', pays: 'IT', licence: 'cc-by-4.0', decoupe: 1, urls: ['https://regionetoscana.smartregion.toscana.it/mobility/artifacts/gtfs'] },
+    { key: 'it-naples', name: 'ANM · Naples', offer: 'ANM', pays: 'IT', licence: 'open data', urls: ['https://www.anm.it/google/google-transit.zip'] },
+    { key: 'it-venisebus', name: 'ACTV · Venise bus et tram', offer: 'ACTV', pays: 'IT', licence: 'cc-by', urls: ['https://actv.avmspa.it/sites/default/files/attachments/opendata/automobilistico/actv_aut.zip'] },
+    { key: 'it-venisenav', name: 'ACTV · Venise vaporetto', offer: 'ACTV', pays: 'IT', licence: 'cc-by', urls: ['https://actv.avmspa.it/sites/default/files/attachments/opendata/navigazione/actv_nav.zip'] },
+    { key: 'it-genes', name: 'AMT · Gênes', offer: 'AMT Genova', pays: 'IT', licence: 'cc-by', urls: ['http://opendatagoogletransit.comune.genova.it/downloads/google_transit.zip'] },
+    { key: 'it-palerme', name: 'AMAT · Palerme', offer: 'AMAT', pays: 'IT', licence: 'cc-by-4.0', urls: ['https://opendata.comune.palermo.it/js/server/uploads/dataset/gtfs/amat_gtfs.zip'] },
+    { key: 'it-cagliari', name: 'CTM · Cagliari', offer: 'CTM', pays: 'IT', licence: 'open data', urls: ['https://www.ctmcagliari.it/open_data/GTFS.zip'] },
+    { key: 'it-trente', name: 'Trentino Trasporti', offer: 'Trentino Trasporti', pays: 'IT', licence: 'cc-by', urls: ['https://www.trentinotrasporti.it/opendata/google_transit_urbano_tte.zip'] },
+    { key: 'it-calabre', name: 'Bus de Calabre', offer: '', pays: 'IT', licence: 'cc-by-4.0', decoupe: 1, urls: ['https://mobilita.regione.calabria.it/gtfs/otp_gtfs.zip'] },
+    { key: 'at', name: 'Autriche', offer: '', pays: 'AT', licence: 'cc-by-4.0', decoupe: 1, urls: ['https://static.web.oebb.at/open-data/soll-fahrplan-gtfs/GTFS_Fahrplan_2027.zip', 'https://static.web.oebb.at/open-data/soll-fahrplan-gtfs/GTFS_Fahrplan_2026.zip'] },
+    { key: 'pt-lisbonne', name: 'Carris Metropolitana', offer: 'Carris Metropolitana', pays: 'PT', licence: 'open data TML', decale: 3600, decoupe: 1, urls: ['https://api.carrismetropolitana.pt/gtfs'] },
+    { key: 'pt-metro', name: 'Metropolitano de Lisboa', offer: 'Metro de Lisboa', pays: 'PT', licence: 'GTFS public de l’exploitant', decale: 3600, urls: ['https://www.metrolisboa.pt/google_transit/googleTransit.zip'] },
+    { key: 'pt-cp', name: 'CP · trains du Portugal', offer: 'CP', pays: 'PT', licence: 'GTFS public de l’exploitant', decale: 3600, urls: ['https://publico.cp.pt/gtfs/gtfs.zip'] },
+    { key: 'gb-rail', name: 'National Rail · trains de Grande-Bretagne', offer: 'National Rail', pays: 'GB', licence: 'cc-by-2.0-uk', decale: 3600, sauf: /London Underground|Bus|Travel$/i, urls: ['https://planarnetwork.github.io/gb-transit/gtfs.zip'] },
+    { key: 'pt-braga', name: 'TUB Braga', offer: 'TUB', pays: 'PT', licence: 'open data', decale: 3600, urls: ['https://www.tub.pt/developer/gtfs/feed/tub.zip'] },
+    { key: 'gb-londres', name: 'Londres', offer: '', pays: 'GB', licence: 'ogl-3.0', decale: 3600, decoupe: .25, sauf: /London Underground|DLR/i, urls: ['https://data.bus-data.dft.gov.uk/timetable/download/gtfs-file/london/'] },
+    { key: 'gb-manchester', name: 'Manchester', offer: '', pays: 'GB', licence: 'ogl-3.0', decale: 3600, decoupe: 1, urls: ['https://odata.tfgm.com/opendata/downloads/TfGMgtfsnew.zip'] },
+    { key: 'ie', name: 'Irlande', offer: '', pays: 'IE', licence: 'cc-by-4.0', decale: 3600, decoupe: 1, urls: ['https://www.transportforireland.ie/transitData/Data/GTFS_All.zip'] },
+    { key: 'dk', name: 'Danemark', offer: '', pays: 'DK', licence: 'Rejseplanen', decoupe: 1, urls: ['https://www.rejseplanen.info/labs/GTFS.zip'] },
+    { key: 'no', name: 'Norvège', offer: '', pays: 'NO', licence: 'nlod-2.0', decoupe: 1, urls: ['https://storage.googleapis.com/marduk-production/outbound/gtfs/rb_norway-aggregated-gtfs.zip'] },
+    { key: 'fi-hsl', name: 'HSL · Helsinki', offer: 'HSL', pays: 'FI', licence: 'cc-by-4.0', decale: -3600, decoupe: 1, urls: ['https://dev.hsl.fi/gtfs/hsl.zip', 'https://infopalvelut.storage.hsldev.com/gtfs/hsl.zip'] },
+    { key: 'fi-trains', name: 'Trains de Finlande', offer: 'VR', pays: 'FI', licence: 'cc-by-4.0', decale: -3600, urls: ['https://rata.digitraffic.fi/api/v1/trains/gtfs-passenger.zip'] },
+    { key: 'fi-turku', name: 'Föli · Turku', offer: 'Föli', pays: 'FI', licence: 'cc-by-4.0', decale: -3600, urls: ['https://data.foli.fi/gtfs/gtfs.zip'] },
+    { key: 'ee', name: 'Estonie', offer: '', pays: 'EE', licence: 'cc-by', decale: -3600, decoupe: 1, urls: ['https://eu-gtfs.remix.com/estonia_unified_gtfs.zip'] },
+    { key: 'lt', name: 'Lituanie', offer: '', pays: 'LT', licence: 'open data', decale: -3600, decoupe: 1, urls: ['https://www.visimarsrutai.lt/gtfs/gtfs_all.zip'] },
+    { key: 'lv', name: 'Lettonie', offer: '', pays: 'LV', licence: 'cc0', decale: -3600, decoupe: 1, urls: ['https://www.atd.lv/sites/default/files/GTFS/gtfs-latvia-lv.zip'] },
+    { key: 'cz-prague', name: 'PID · Prague', offer: 'PID', pays: 'CZ', licence: 'cc-by-4.0', decoupe: 1, urls: ['https://data.pid.cz/PID_GTFS.zip'] },
+    { key: 'cz-brno', name: 'IDS JMK · Brno', offer: 'IDS JMK', pays: 'CZ', licence: 'cc-by-4.0', decoupe: 1, urls: ['https://www.arcgis.com/sharing/rest/content/items/379d2e9a7907460c8ca7fda1f3e84328/data'] },
+    { key: 'sk-bratislava', name: 'DPB · Bratislava', offer: 'DPB', pays: 'SK', licence: 'cc-by-4.0', urls: ['https://www.arcgis.com/sharing/rest/content/items/aba12fd2cbac4843bc7406151bc66106/data'] },
+    { key: 'hu-budapest', name: 'BKK · Budapest', offer: 'BKK', pays: 'HU', licence: 'BKK open data', decoupe: 1, urls: ['https://go.bkk.hu/api/static/v1/public-gtfs/budapest_gtfs.zip'] },
+    { key: 'pl-varsovie', name: 'WTP · Varsovie', offer: 'WTP', pays: 'PL', licence: 'cc0', decoupe: 1, urls: ['https://mkuran.pl/gtfs/warsaw.zip'] },
+    { key: 'pl-cracovietram', name: 'Cracovie · tram', offer: 'MPK Kraków', pays: 'PL', licence: 'open data', urls: ['https://gtfs.ztp.krakow.pl/GTFS_KRK_T.zip'] },
+    { key: 'pl-cracoviebus', name: 'Cracovie · bus', offer: 'MPK Kraków', pays: 'PL', licence: 'open data', urls: ['https://gtfs.ztp.krakow.pl/GTFS_KRK_A.zip'] },
+    { key: 'pl-poznan', name: 'ZTM · Poznań', offer: 'ZTM Poznań', pays: 'PL', licence: 'open data', urls: ['https://www.ztm.poznan.pl/pl/dla-deweloperow/getGTFSFile'] },
+    { key: 'pl-szczecin', name: 'ZDiTM · Szczecin', offer: 'ZDiTM', pays: 'PL', licence: 'cc0', urls: ['https://www.zditm.szczecin.pl/storage/gtfs/gtfs.zip'] },
+    { key: 'si-ljubljana', name: 'LPP · Ljubljana', offer: 'LPP', pays: 'SI', licence: 'open data', urls: ['https://data.lpp.si/api/gtfs/feed.zip'] },
+    { key: 'hr-zagreb', name: 'ZET · Zagreb', offer: 'ZET', pays: 'HR', licence: 'open data', urls: ['https://zet.hr/gtfs-scheduled/latest'] },
+    { key: 'hr-trains', name: 'HŽ · trains de Croatie', offer: 'HŽ', pays: 'HR', licence: 'open data', urls: ['https://www.hzpp.hr/GTFS_files.zip'] },
+    { key: 'ro-bucarest', name: 'STB · Bucarest', offer: 'STB', pays: 'RO', licence: 'open data', decale: -3600, decoupe: 1, urls: ['https://gtfs.tpbi.ro/regional/BUCHAREST-REGION.zip'] },
+    { key: 'bg-sofia', name: 'Sofia', offer: '', pays: 'BG', licence: 'open data', decale: -3600, urls: ['https://gtfs.sofiatraffic.bg/api/v1/static'] },
   ];
   for (const v of VOISINS) {
     if (ONLY && !ONLY.test('pays ' + v.key)) continue;
+    if (v.cle && !v.urls.length) { log('sans clé', v.key); continue; }
     let fait = false;
     if (v.ckan) try { const j = await (await fetch(v.ckan, { headers: UA })).json(); v.urls = (j.resources || []).filter((r) => /\.zip/i.test(r.url || '')).sort((a, b) => String(b.created_at).localeCompare(String(a.created_at))).slice(0, 3).map((r) => r.url); } catch (e) { v.urls = []; log('KO', v.key, e.message); }
-    for (const u of v.urls) try {
-      const res = await fetch(u, { headers: UA, redirect: 'follow', signal: AbortSignal.timeout(900000) });
+    if (v.source) try {
+      let fichiers;
+      if (v.source === 'tfl') fichiers = await tfl(log);
+      else { const r = await fetch(v.urls[0], { headers: UA, signal: AbortSignal.timeout(900000) }); if (!r.ok) throw new Error('HTTP ' + r.status); fichiers = netex(gunzipSync(Buffer.from(await r.arrayBuffer())).toString('utf8'), v.netex); }
+      const st = await buildNetwork(v.key, null, v, grid, { sansRails: true, op: true, decale: v.decale, fichiers });
+      total += st.rows; ok++; fait = true;
+      nets.push({ key: v.key, name: v.name, offer: v.offer, scolaire: false, area: v.name, publisher: v.offer, licence: v.licence, page: '', resource: v.urls[0], rt: [], rtTitles: [], pays: v.pays, ...st });
+      log('OK', v.key, st.stops, 'arrêts', st.trips, 'courses');
+    } catch (e) { log('KO', v.key, e.stack); }
+    else for (const u of v.urls) try {
+      const res = await fetch(u, { headers: /nap\.transportes/.test(u) ? { ...UA, ApiKey: process.env.NAP_ES_KEY } : /tramalicante/.test(u) ? { 'User-Agent': 'Mozilla/5.0' } : UA, redirect: 'follow', signal: AbortSignal.timeout(900000) });
       if (!res.ok) throw new Error('HTTP ' + res.status);
       const buf = Buffer.from(await res.arrayBuffer());
       const st = await buildNetwork(v.key, buf, v, grid, { sansRails: true, op: true, decoupe: v.decoupe, decale: v.decale, sauf: v.sauf });
       if (!st.trips) throw new Error('aucune course à venir');
       total += st.rows; ok++; fait = true;
-      const fiche = (key, name, offer, x) => nets.push({ key, name, offer, scolaire: false, area: v.name, publisher: offer || v.name, licence: v.licence, page: '', resource: u, rt: [], rtTitles: [], pays: v.pays, ...x });
+      const fiche = (key, name, offer, x) => nets.push({ key, name, offer, scolaire: false, area: v.name, publisher: offer || v.name, licence: v.licence, page: '', resource: v.cle ? u.split('?')[0] : u, rt: [], rtTitles: [], pays: v.pays, ...x });
       if (st.parts) for (const { key, rail, op, ...x } of st.parts) fiche(key, rail ? v.name + ' · trains' : op || v.name, rail ? '' : op || v.offer || '', x); else fiche(v.key, v.name, v.offer, st);
-      log('OK', v.key, Math.round(buf.length / 1e6), 'Mo ·', st.stops, 'arrêts', st.trips, 'courses', st.rows, 'horaires', st.parts ? '· ' + st.parts.length + ' zones' : '', '·', u);
+      log('OK', v.key, Math.round(buf.length / 1e6), 'Mo ·', st.stops, 'arrêts', st.trips, 'courses', st.rows, 'horaires', st.parts ? '· ' + st.parts.length + ' zones' : '', '·', v.cle ? '' : u);
       break;
-    } catch (e) { log('KO', v.key, u, '·', e.message); }
+    } catch (e) { log('KO', v.key, v.cle ? '' : u, '·', v.cle ? String(e.message).replace(/https?:\S+/g, '') : e.message); }
     if (!fait) ko++;
   }
   if (!ONLY || ONLY.test('idfm')) try { const n = await buildIdfm(grid); nets.push(n); log('OK idfm', n.stops, 'arrêts'); } catch (e) { log('KO idfm ·', e.message); }

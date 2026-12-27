@@ -1,4 +1,4 @@
-name: Horaires de France
+name: Horaires de France et d'Europe
 on:
   push:
     branches: [main]
@@ -35,6 +35,10 @@ jobs:
           NODE_OPTIONS: --max-old-space-size=13000
           RAIL_FILE: /tmp/rail.geojson
           ONLY: ${{ github.event.inputs.only }}
+          TMB_APP_ID: ${{ secrets.TMB_APP_ID }}
+          TMB_APP_KEY: ${{ secrets.TMB_APP_KEY }}
+          NAP_ES_KEY: ${{ secrets.NAP_ES_KEY }}
+          TRAFIKLAB_KEY: ${{ secrets.TRAFIKLAB_KEY }}
         run: node build/build.mjs
       - name: Publier sur la branche data
         run: |
