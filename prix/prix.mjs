@@ -22,7 +22,7 @@ function lignes(t) {
   if (c || L.length) { L.push(c); out.push(L); } return out;
 }
 const sans = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
-const R = { maj: new Date().toISOString().slice(0, 10), tgv: {}, ouigo: {}, ic: {}, nuit: {} };
+const R = { maj: new Date().toISOString().slice(0, 10), tgv: {}, ouigo: {}, cla: {}, ic: {}, nuit: {} };
 async function lit(slug, range) {
   const L = lignes(await csv(slug)), H = L[0].map(sans); console.log('colonnes :', H.join(' | ')); for (const l of L.slice(1, 4)) console.log('  ', l.join(' | '));
   const col = (re, non) => H.findIndex((h) => re.test(h) && !(non && non.test(h)));
@@ -38,7 +38,7 @@ async function lit(slug, range) {
   }
   console.log(slug, n, 'prix retenus', JSON.stringify(vus)); if (n < 200) throw new Error('trop peu de prix : ' + slug);
 }
-await lit('tarifs-tgv-inoui-et-ouigo', (t) => (/ouigo/.test(t) ? 'ouigo' : 'tgv'));
+await lit('tarifs-tgv-inoui-et-ouigo', (t) => (/classique/.test(t) ? 'cla' : /ouigo/.test(t) ? 'ouigo' : 'tgv'));
 await lit('tarifs-intercites', (t) => (/nuit/.test(t) ? 'nuit' : 'ic'));
 fs.mkdirSync('sortie', { recursive: true }); fs.writeFileSync('sortie/prix.json', JSON.stringify(R));
 console.log(Object.fromEntries(Object.entries(R).map(([k, v]) => [k, typeof v === 'string' ? v : Object.keys(v).length])));
