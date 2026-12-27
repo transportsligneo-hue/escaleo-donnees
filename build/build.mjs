@@ -242,11 +242,13 @@ async function snapRail(pats, routes, stops, shapes, segs) {
 }
 
 // ---------- un réseau ----------
+const TYPE = (t) => t < 100 ? t : t < 200 ? 2 : t < 300 ? 3 : t < 400 ? 2 : t < 700 ? 1 : t < 900 ? 3 : t < 1000 ? 0 : t < 1300 ? 4 : t < 1400 ? 6 : t < 1500 ? 7 : 3; // types détaillés -> tram, métro, train, bus, bateau…
 async function buildNetwork(key, buf, info, grid, opts = {}) {
   const f = entries(buf);
   if (!f['stops.txt'] || !f['stop_times.txt'] || !f['trips.txt']) throw new Error('GTFS incomplet');
   let tz = 'Europe/Paris';
-  table(text(f['agency.txt']), (g) => { if (g('agency_timezone')) tz = g('agency_timezone'); });
+  const AG = new Map(); table(text(f['agency.txt']), (g) => { if (g('agency_timezone')) tz = g('agency_timezone'); AG.set(g('agency_id'), g('agency_name')); });
+  if (opts.decale) tz = 'Europe/Paris'; // heures ramenées à l'heure française
 
   const stopIdx = new Map(), stops = [];
   table(text(f['stops.txt']), (g) => {
@@ -260,9 +262,10 @@ async function buildNetwork(key, buf, info, grid, opts = {}) {
   const routeIdx = new Map(), routes = [];
   table(text(f['routes.txt']), (g) => {
     if (opts.types && !opts.types.has(g('route_type') === '' ? 3 : +g('route_type'))) return; // ex. IDF : métro, RER, Transilien, tram seulement
+    if (opts.sauf && opts.sauf.test(AG.get(g('agency_id')) || '')) return; // déjà dans un autre jeu de données
     routeIdx.set(g('route_id'), routes.length);
     const c = (g('route_color') || '').replace('#', ''), t = (g('route_text_color') || '').replace('#', '');
-    routes.push([g('route_short_name') || g('route_long_name') || '?', g('route_long_name'), /^[0-9a-f]{6}$/i.test(c) ? c : '', /^[0-9a-f]{6}$/i.test(t) ? t : '', g('route_type') === '' ? 3 : +g('route_type')]);
+    routes.push([g('route_short_name') || g('route_long_name') || '?', g('route_long_name'), /^[0-9a-f]{6}$/i.test(c) ? c : '', /^[0-9a-f]{6}$/i.test(t) ? t : '', g('route_type') === '' ? 3 : opts.op ? TYPE(+g('route_type')) : +g('route_type'), ...(opts.op ? [AG.get(g('agency_id')) || (AG.size === 1 ? [...AG.values()][0] : '')] : [])]);
   });
   const hsIdx = new Map(), hs = [];
   const H = (s) => { let i = hsIdx.get(s); if (i === undefined) { i = hs.length; hsIdx.set(s, i); hs.push(s); } return i; };
@@ -314,7 +317,7 @@ async function buildNetwork(key, buf, info, grid, opts = {}) {
       let q = i + 1; while (q < times.length && times[q] < 0) q++;
       times[i] = p >= 0 && q < times.length ? Math.round(times[p] + (times[q] - times[p]) * (i - p) / (q - p)) : p >= 0 ? times[p] : q < times.length ? times[q] : 0;
     }
-    const t0 = times[0], off = times.map((x) => x - t0);
+    const t0 = times[0] + (opts.decale || 0), off = times.map((x) => x - times[0]);
     const k = tr.r + '|' + ids.join(',') + '|' + off.join(',');
     let pi = patKey.get(k);
     if (pi === undefined) { pi = pats.length; patKey.set(k, pi); pats.push([tr.r, ids, off]); patShape.push(tr.sh); }
@@ -363,12 +366,46 @@ async function buildNetwork(key, buf, info, grid, opts = {}) {
     pats[pi][3] = si; pats[pi][4] = sd;
   }
   const segs = [];
-  try { await snapRail(pats, routes, stops, shapes, segs); } catch (e) { log('rails', key, e.message); }
+  if (!opts.sansRails) try { await snapRail(pats, routes, stops, shapes, segs); } catch (e) { log('rails', key, e.message); }
   for (const p of pats) p[1] = p[1].map((i) => remap.get(i));
   tout.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
 
+  // « Hauptbahnhof » tout court : on reprend le nom de la même gare écrit en entier (Nürnberg Hbf…)
+  if (opts.op) { const G = keptStops.filter((s) => /.{3,} (Hbf|Hauptbahnhof)/.test(s[1])); for (const s of keptStops) if (/^(Hauptbahnhof|Hbf)$/.test(s[1])) { const q = G.find((x) => Math.abs(x[2] - s[2]) < 0.006 && Math.abs(x[3] - s[3]) < 0.009); if (q) s[1] = q[1]; } }
+  const net = { v: 2, tz, routes, stops: keptStops, pats, shapes, segs, trips: tout, hs, cal: { w: week, d: dates } };
+  if (opts.decoupe) return decouper(key, net, grid, rows);
+  return ecrire(key, net, grid, rows);
+}
+// un pays entier est trop lourd à charger pour un seul trajet : les trains d'un côté, le reste par zone d'environ 60 km
+function decouper(base, net, grid, rows) {
+  const G = new Map(), rail = (t) => t === 2 || (t >= 100 && t <= 117);
+  net.pats.forEach((p, pi) => {
+    let z = 'rail';
+    if (!rail(net.routes[p[0]][4])) { let la = 0, lo = 0; for (const i of p[1]) { la += net.stops[i][2]; lo += net.stops[i][3]; } z = Math.floor(la / p[1].length / 0.55) + '_' + Math.floor(lo / p[1].length / 0.85); }
+    (G.get(z) || G.set(z, []).get(z)).push(pi);
+  });
+  const par = new Map(); net.trips.forEach((t) => { (par.get(t[0]) || par.set(t[0], []).get(t[0])).push(t); });
+  const out = [];
+  for (const [z, L] of G) {
+    const idx = () => { const m = new Map(), l = []; return { l, get: (i, f) => { let k = m.get(i); if (k === undefined) { k = l.length; m.set(i, k); l.push(f(i)); } return k; } }; };
+    const S = idx(), R = idx(), H = idx(), C = idx(), X = idx(), pats = [], trips = [];
+    for (const pi of L) {
+      const p = net.pats[pi], n = pats.length;
+      pats.push([R.get(p[0], (i) => net.routes[i]), p[1].map((i) => S.get(i, (k) => net.stops[k])), p[2], p[3] >= 0 ? X.get(p[3], (i) => net.shapes[i]) : -1, ...(p[3] >= 0 ? [p[4]] : [])]);
+      for (const t of par.get(pi) || []) trips.push([n, t[1], C.get(t[2], (i) => i), H.get(t[3], (i) => net.hs[i]), t[4]]);
+    }
+    if (trips.length < 20) continue;
+    const w = {}, d = {}; C.l.forEach((o, i) => { if (net.cal.w[o]) w[i] = net.cal.w[o]; });
+    const inv = new Map(C.l.map((o, i) => [o, i])); for (const [day, m] of Object.entries(net.cal.d)) for (const [o, v] of Object.entries(m)) { const i = inv.get(+o); if (i !== undefined) (d[day] = d[day] || {})[i] = v; }
+    const cp = {}; for (const r of R.l) cp[r[5] || ''] = (cp[r[5] || ''] || 0) + 1;
+    out.push({ key: base + '-' + z, rail: z === 'rail', op: (Object.entries(cp).sort((a, b) => b[1] - a[1])[0] || [''])[0], ...ecrire(base + '-' + z, { v: 2, tz: net.tz, routes: R.l, stops: S.l, pats, shapes: X.l, segs: [], trips, hs: H.l, cal: { w, d } }, grid, 0) });
+  }
+  return { parts: out, trips: net.trips.length, stops: net.stops.length, rows };
+}
+function ecrire(key, net, grid, rows) {
+  const { routes, stops: keptStops, pats, trips: tout, tz } = net;
   mkdirSync(`${OUT}/n/${key}`, { recursive: true });
-  const gz = gzipSync(JSON.stringify({ v: 2, tz, routes, stops: keptStops, pats, shapes, segs, trips: tout, hs, cal: { w: week, d: dates } }), { level: 9 });
+  const gz = gzipSync(JSON.stringify(net), { level: 9 });
   if (gz.length > 95e6) throw new Error(`données trop grosses pour GitHub (${Math.round(gz.length / 1e6)} Mo compressés)`);
   writeFileSync(`${OUT}/n/${key}/net.json.gz`, gz);
   let la0 = 90, la1 = -90, lo0 = 180, lo1 = -180;
@@ -481,7 +518,45 @@ const main = async () => {
       }
     }
   }
-  try { const n = await buildIdfm(grid); nets.push(n); log('OK idfm', n.stops, 'arrêts'); } catch (e) { log('KO idfm ·', e.message); }
+  // Belgique : les quatre opérateurs, données ouvertes (CC BY 4.0, TEC en CC0), avec une adresse de secours pour chacun
+  const VOISINS = [
+    { key: 'be-sncb', name: 'SNCB · trains de Belgique', offer: 'SNCB', pays: 'BE', licence: 'cc-by-4.0', urls: ['https://data.gtfs.be/sncb/gtfs/be-sncb-gtfs.zip', 'https://gtfs.irail.be/nmbs/gtfs/latest.zip'] },
+    { key: 'be-stib', name: 'STIB · Bruxelles', offer: 'STIB', pays: 'BE', licence: 'cc-by-4.0', urls: ['https://data.gtfs.be/stib/gtfs/be-stib-gtfs.zip', 'https://gtfs.irail.be/mivb/gtfs/latest.zip'] },
+    { key: 'be-tec', name: 'TEC · Wallonie', offer: 'TEC', pays: 'BE', licence: 'cc0', decoupe: 1, urls: ['https://opendata.tec-wl.be/Current%20GTFS/TEC-GTFS.zip', 'https://data.gtfs.be/tec/gtfs/be-tec-gtfs.zip'] },
+    { key: 'be-delijn', name: 'De Lijn · Flandre', offer: 'De Lijn', pays: 'BE', licence: 'cc-by-4.0', decoupe: 1, urls: ['https://data.gtfs.be/delijn/gtfs/be-delijn-gtfs.zip', 'https://gtfs.irail.be/de-lijn/gtfs/latest.zip'] },
+    { key: 'nl', name: 'Pays-Bas', pays: 'NL', sauf: /De Lijn|NMBS|Eurostar/i, licence: 'cc0', decoupe: 1, urls: ['https://gtfs.ovapi.nl/nl/gtfs-nl.zip', 'http://gtfs.ovapi.nl/nl/gtfs-nl.zip'] },
+    { key: 'lu', name: 'Luxembourg', pays: 'LU', licence: 'cc0', decoupe: 1, ckan: 'https://data.public.lu/api/1/datasets/horaires-et-arrets-des-transport-publics-gtfs/' },
+    { key: 'ch', name: 'Suisse', pays: 'CH', sauf: /Chemins de fer Français/i, licence: 'opendata.swiss terms_by', decoupe: 1, urls: ['https://data.opentransportdata.swiss/en/dataset/timetable-2027-gtfs2020/permalink', 'https://data.opentransportdata.swiss/dataset/timetable-2027-gtfs2020/permalink', 'https://data.opentransportdata.swiss/en/dataset/timetable-2026-gtfs2020/permalink'] },
+    { key: 'de-fv', name: 'Allemagne · trains longue distance', offer: 'Deutsche Bahn', pays: 'DE', licence: 'cc-by-4.0', urls: ['https://download.gtfs.de/germany/fv_free/latest.zip'] },
+    { key: 'de-rv', name: 'Allemagne · trains régionaux', offer: 'DB Regio', pays: 'DE', licence: 'cc-by-4.0', urls: ['https://download.gtfs.de/germany/rv_free/latest.zip'] },
+    { key: 'de', name: 'Allemagne', pays: 'DE', sauf: /Flixbus|BlaBla/i, licence: 'cc-by-4.0', decoupe: 1, urls: ['https://download.gtfs.de/germany/nv_free/latest.zip'] },
+    { key: 'es-renfe', name: 'Renfe · trains d’Espagne', offer: 'Renfe', pays: 'ES', licence: 'cc-by-4.0', urls: ['https://ssl.renfe.com/gtransit/Fichero_AV_LD/google_transit.zip'] },
+    { key: 'es-cercanias', name: 'Renfe Cercanías · trains de banlieue', offer: 'Renfe Cercanías', pays: 'ES', licence: 'cc-by-4.0', urls: ['https://ssl.renfe.com/ftransit/Fichero_CER_FOMENTO/fomento_transit.zip'] },
+    { key: 'es-emtmad', name: 'EMT Madrid', offer: 'EMT Madrid', pays: 'ES', licence: 'Powered by CRTM', urls: ['https://crtm.maps.arcgis.com/sharing/rest/content/items/868df0e58fca47e79b942902dffd7da0/data'] },
+    { key: 'it-milan', name: 'ATM Milan', offer: 'ATM', pays: 'IT', licence: 'cc-by-4.0', urls: ['https://dati.comune.milano.it/gtfs.zip'] },
+    { key: 'it-rome', name: 'ATAC Rome', offer: 'ATAC', pays: 'IT', licence: 'cc-by', urls: ['https://romamobilita.it/sites/default/files/rome_static_gtfs.zip', 'https://romamobilita.it/wp-content/uploads/drupal/rome_static_gtfs.zip'] },
+    { key: 'at-vienne', name: 'Wiener Linien · Vienne', offer: 'Wiener Linien', pays: 'AT', licence: 'cc-by-4.0', urls: ['http://www.wienerlinien.at/ogd_realtime/doku/ogd/gtfs/gtfs.zip', 'https://www.wienerlinien.at/ogd_realtime/doku/ogd/gtfs/gtfs.zip'] },
+    { key: 'pt-carris', name: 'Carris · Lisbonne', offer: 'Carris', pays: 'PT', licence: 'cc0', decale: 3600, urls: ['https://gateway.carris.pt/gateway/gtfs/api/v2.8/GTFS'] },
+  ];
+  for (const v of VOISINS) {
+    if (ONLY && !ONLY.test('pays ' + v.key)) continue;
+    let fait = false;
+    if (v.ckan) try { const j = await (await fetch(v.ckan, { headers: UA })).json(); v.urls = (j.resources || []).filter((r) => /\.zip/i.test(r.url || '')).sort((a, b) => String(b.created_at).localeCompare(String(a.created_at))).slice(0, 3).map((r) => r.url); } catch (e) { v.urls = []; log('KO', v.key, e.message); }
+    for (const u of v.urls) try {
+      const res = await fetch(u, { headers: UA, redirect: 'follow', signal: AbortSignal.timeout(900000) });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const buf = Buffer.from(await res.arrayBuffer());
+      const st = await buildNetwork(v.key, buf, v, grid, { sansRails: true, op: true, decoupe: v.decoupe, decale: v.decale, sauf: v.sauf });
+      if (!st.trips) throw new Error('aucune course à venir');
+      total += st.rows; ok++; fait = true;
+      const fiche = (key, name, offer, x) => nets.push({ key, name, offer, scolaire: false, area: v.name, publisher: offer || v.name, licence: v.licence, page: '', resource: u, rt: [], rtTitles: [], pays: v.pays, ...x });
+      if (st.parts) for (const { key, rail, op, ...x } of st.parts) fiche(key, rail ? v.name + ' · trains' : op || v.name, rail ? '' : op || v.offer || '', x); else fiche(v.key, v.name, v.offer, st);
+      log('OK', v.key, Math.round(buf.length / 1e6), 'Mo ·', st.stops, 'arrêts', st.trips, 'courses', st.rows, 'horaires', st.parts ? '· ' + st.parts.length + ' zones' : '', '·', u);
+      break;
+    } catch (e) { log('KO', v.key, u, '·', e.message); }
+    if (!fait) ko++;
+  }
+  if (!ONLY || ONLY.test('idfm')) try { const n = await buildIdfm(grid); nets.push(n); log('OK idfm', n.stops, 'arrêts'); } catch (e) { log('KO idfm ·', e.message); }
   // Île-de-France : horaires du métro, du RER, du Transilien et du tram (les bus restent servis en direct par PRIM)
   if (!ONLY || ONLY.test('idfm metro rer')) try {
     const d = all.find((x) => isIdfm(x) && (x.resources || []).some((r) => (r.format || '').toUpperCase() === 'GTFS')) || { title: 'Île-de-France Mobilités', resources: [] };

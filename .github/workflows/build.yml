@@ -32,14 +32,14 @@ jobs:
           ls -la /tmp/rail.geojson && head -c 300 /tmp/rail.geojson
       - name: Préparer les horaires
         env:
-          NODE_OPTIONS: --max-old-space-size=6144
+          NODE_OPTIONS: --max-old-space-size=13000
           RAIL_FILE: /tmp/rail.geojson
           ONLY: ${{ github.event.inputs.only }}
         run: node build/build.mjs
       - name: Publier sur la branche data
         run: |
           cd out
-          echo "Données générées automatiquement depuis transport.data.gouv.fr. Voir networks.json pour les licences et éditeurs de chaque réseau." > README.md
+          echo "Données générées automatiquement depuis transport.data.gouv.fr et les portails officiels des pays voisins (gtfs.de, data.gtfs.be, ovapi, opentransportdata.swiss, Renfe, CRTM, ATM, Roma Mobilità, Wiener Linien, Carris). Voir networks.json pour les licences et éditeurs de chaque réseau." > README.md
           git init -q -b data
           git config user.name "escaleo-bot"
           git config user.email "escaleo-bot@users.noreply.github.com"
