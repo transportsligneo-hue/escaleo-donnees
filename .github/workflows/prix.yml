@@ -1,0 +1,32 @@
+name: Prix des trains
+on:
+  push:
+    branches: [main]
+    paths: ['prix/**']
+  schedule:
+    - cron: '23 3 * * 1'   # chaque lundi
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: prix
+jobs:
+  prix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Lire les prix publiés par la SNCF
+        run: node prix/prix.mjs
+      - name: Publier sur la branche prix
+        run: |
+          cd sortie
+          echo "Fourchettes de prix TGV INOUI, OUIGO et Intercités. Source : SNCF Open Data, licence ODbL." > README.md
+          git init -q -b prix
+          git config user.name "escaleo-bot"
+          git config user.email "escaleo-bot@users.noreply.github.com"
+          git add -A
+          git commit -qm "Prix du $(date -u +%Y-%m-%d)"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" prix
