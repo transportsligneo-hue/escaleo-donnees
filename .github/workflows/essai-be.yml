@@ -4,6 +4,9 @@ on:
     branches: [essai-belgique]
 permissions:
   contents: write
+concurrency:
+  group: essai-be
+  cancel-in-progress: true
 jobs:
   build:
     runs-on: ubuntu-latest
