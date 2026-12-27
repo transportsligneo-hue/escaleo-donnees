@@ -1,0 +1,41 @@
+name: Bornes et stations d'Europe
+on:
+  push:
+    branches: [main]
+    paths: ['bornes/**', '.github/workflows/bornes.yml']
+  schedule:
+    - cron: '41 3 * * 2'   # chaque mardi
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: bornes
+jobs:
+  bornes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq osmium-tool
+      - name: Lire OpenStreetMap, pays par pays
+        run: |
+          mkdir -p /tmp/p
+          for x in BE=belgium LU=luxembourg NL=netherlands DE=germany CH=switzerland LI=liechtenstein AT=austria ES=spain AD=andorra IT=italy MC=monaco PT=portugal GB=great-britain IE=ireland-and-northern-ireland DK=denmark NO=norway SE=sweden FI=finland PL=poland CZ=czech-republic SK=slovakia HU=hungary SI=slovenia HR=croatia RO=romania BG=bulgaria GR=greece EE=estonia LV=latvia LT=lithuania; do
+            cc=${x%%=*}; p=${x#*=}
+            curl -fsSL --retry 3 -o /tmp/x.pbf "https://download.geofabrik.de/europe/$p-latest.osm.pbf" || { echo "KO $p"; continue; }
+            osmium tags-filter -O /tmp/x.pbf nwr/amenity=charging_station,fuel -o /tmp/y.pbf && osmium export -O /tmp/y.pbf --add-unique-id=type_id --geometry-types=point,polygon -f geojsonseq -o /tmp/p/$cc.geojsonseq
+            rm -f /tmp/x.pbf; ls -la /tmp/p/$cc.geojsonseq
+          done
+      - name: Ranger en carreaux
+        run: node --max-old-space-size=8000 bornes/bornes.mjs $(for f in /tmp/p/*.geojsonseq; do echo "$(basename $f .geojsonseq)=$f"; done)
+      - name: Publier sur la branche bornes
+        run: |
+          cd sortie-bornes && [ "$(ls f | wc -l)" -gt 500 ]
+          echo "Bornes et stations-service. (c) les contributeurs d'OpenStreetMap, licence ODbL. Pays-Bas : NDW. Suisse : Office federal de l'energie (OFEN)." > README.md
+          git init -q -b bornes
+          git config user.name "escaleo-bot"
+          git config user.email "escaleo-bot@users.noreply.github.com"
+          git add -A && git commit -qm "Bornes et stations du $(date -u +%Y-%m-%d)"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" bornes
