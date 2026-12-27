@@ -264,6 +264,7 @@ async function buildNetwork(key, buf, info, grid, opts = {}) {
   table(text(f['routes.txt']), (g) => {
     if (opts.types && !opts.types.has(g('route_type') === '' ? 3 : +g('route_type'))) return; // ex. IDF : métro, RER, Transilien, tram seulement
     if (opts.sauf && opts.sauf.test(AG.get(g('agency_id')) || '')) return; // déjà dans un autre jeu de données
+    if (opts.sansLigne && opts.sansLigne[g('route_short_name')] > +new Date().toISOString().slice(0, 10).replace(/-/g, '')) return; // ligne coupée pour travaux
     routeIdx.set(g('route_id'), routes.length);
     const c = (g('route_color') || '').replace('#', ''), t = (g('route_text_color') || '').replace('#', '');
     routes.push([g('route_short_name') || g('route_long_name') || '?', g('route_long_name'), /^[0-9a-f]{6}$/i.test(c) ? c : '', /^[0-9a-f]{6}$/i.test(t) ? t : '', g('route_type') === '' ? 3 : opts.op ? (/Greater Anglia/.test(AG.get(g('agency_id')) || '') && g('route_type') === '4' ? 2 : TYPE(+g('route_type'))) : +g('route_type'), ...(opts.op ? [AG.get(g('agency_id')) || (AG.size === 1 ? [...AG.values()][0] : '')] : [])]);
@@ -286,8 +287,9 @@ async function buildNetwork(key, buf, info, grid, opts = {}) {
   const week = {}, dates = {};
   table(text(f['calendar.txt']), (g) => {
     const i = svcIdx.get(g('service_id')); if (i === undefined) return;
-    if (g('end_date') < lo || g('start_date') > hi) return;
-    week[i] = [['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'].map((d) => +g(d)).join(''), g('start_date'), g('end_date')];
+    const finC = opts.prolonge && g('end_date') < hi ? hi : g('end_date'); // semaine type d'un fichier officiel échu, gardée telle quelle
+    if (finC < lo || g('start_date') > hi) return;
+    week[i] = [['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'].map((d) => +g(d)).join(''), g('start_date'), finC];
   });
   table(text(f['calendar_dates.txt']), (g) => {
     const i = svcIdx.get(g('service_id')), d = g('date'); if (i === undefined || d < lo || d > hi) return;
@@ -571,8 +573,8 @@ const main = async () => {
     { key: 'it-italo', name: 'Italo · trains à grande vitesse', offer: 'Italo', pays: 'IT', licence: 'NAP Italia (CCISS)', source: 'netex', netex: { nom: 'Italo', ligne: 'Italo', couleur: '9E1B32' }, urls: ['https://www.cciss.it/nap/mmtis/public/api/v1/download/blob/Asset/1814124/checkedResource'] },
     { key: 'gb-tfl', name: 'Transport for London', offer: 'TfL', pays: 'GB', licence: 'TfL open data', source: 'tfl', decale: 3600, urls: ['https://api.tfl.gov.uk'] },
     // clés gratuites, rangées dans les secrets GitHub (jamais écrites dans les fichiers publiés) ; sans clé, la ligne est sautée
-    { key: 'es-tmb', name: 'TMB · métro et bus de Barcelone', offer: 'TMB', pays: 'ES', licence: 'TMB open data', cle: 1, urls: process.env.TMB_APP_KEY ? [`https://api.tmb.cat/v1/static/datasets/gtfs.zip?app_id=${process.env.TMB_APP_ID}&app_key=${process.env.TMB_APP_KEY}`] : [] },
-    { key: 'se', name: 'Suède', offer: '', pays: 'SE', licence: 'cc0', cle: 1, decoupe: 1, urls: process.env.TRAFIKLAB_KEY ? [`https://opendata.samtrafiken.se/gtfs-sweden/sweden.zip?key=${process.env.TRAFIKLAB_KEY}`] : [] },
+    { key: 'es-tmb', name: 'TMB · métro et bus de Barcelone', offer: 'TMB', pays: 'ES', licence: 'TMB open data', urls: ['https://files.mobilitydatabase.org/mdb-2359/latest.zip'] },
+    { key: 'se', name: 'Suède', offer: '', pays: 'SE', licence: 'cc0 Trafiklab', decoupe: 1, sauf: /flixbus/i, urls: ['https://api.transitous.org/gtfs/se_Trafiklab.gtfs.zip'] },
     { key: 'es-bilbobus', name: 'Bilbobus', offer: 'Bilbobus', pays: 'ES', licence: 'NAP España', cle: 1, urls: process.env.NAP_ES_KEY ? ['https://nap.transportes.gob.es/api/Fichero/download/1460'] : [] },
     { key: 'es-dbus', name: 'dBus', offer: 'dBus', pays: 'ES', licence: 'NAP España', cle: 1, urls: process.env.NAP_ES_KEY ? ['https://nap.transportes.gob.es/api/Fichero/download/1196'] : [] },
     { key: 'es-euskotren', name: 'Euskotren', offer: 'Euskotren', pays: 'ES', licence: 'NAP España', cle: 1, urls: process.env.NAP_ES_KEY ? ['https://nap.transportes.gob.es/api/Fichero/download/1263'] : [] },
@@ -587,6 +589,11 @@ const main = async () => {
     { key: 'es-tramzgz', name: 'Tranvía de Zaragoza', offer: 'Tranvía de Zaragoza', pays: 'ES', licence: 'NAP España', cle: 1, urls: process.env.NAP_ES_KEY ? ['https://nap.transportes.gob.es/api/Fichero/download/1687'] : [] },
     { key: 'es-madinter', name: 'Autobuses interurbanos · Madrid', offer: 'Interurbanos Madrid', pays: 'ES', licence: 'Powered by CRTM', urls: ['https://www.arcgis.com/sharing/rest/content/items/885399f83408473c8d815e40c5e702b7/data'] },
     { key: 'es-madurb', name: 'Autobuses urbanos · Madrid', offer: 'Urbanos Madrid', pays: 'ES', licence: 'Powered by CRTM', urls: ['https://www.arcgis.com/sharing/rest/content/items/357e63c2904f43aeb5d8a267a64346d8/data'] },
+    { key: 'es-metromad', name: 'Metro de Madrid', offer: 'Metro de Madrid', pays: 'ES', licence: 'Powered by CRTM', prolonge: 1, lib: 'Fréquence habituelle', sansLigne: { 6: 20270104 }, urls: ['https://files.mobilitydatabase.org/mdb-794/latest.zip'] }, // fichier officiel de mai 2025, le plus récent publié ; ligne 6 coupée du 26/12 au 4/1
+    { key: 'gr-athenes', name: 'OASA · bus et trolleys d’Athènes', offer: 'OASA', pays: 'GR', licence: 'cc-by-4.0 data.gov.gr', decale: -3600, decoupe: 1, prolonge: 1, lib: 'Horaire habituel', urls: ['https://data.gov.gr/dataset/fb049bb1-aea6-4443-95fa-8b941dd6a057/resource/119db488-16ea-4c76-b560-41c472872390/download/osy_gtfs.rar'] },
+    { key: 'gr-thess', name: 'OSETH · Thessalonique', offer: 'OSETH', pays: 'GR', licence: 'cc-by-4.0 data.gov.gr', decale: -3600, ckan: 'https://data.gov.gr/api/3/action/package_show?id=dedomena-astikon-sygkoinonion-p-e-thessalonikis', urls: ['https://data.gov.gr/dataset/42c9a7da-c86c-48b1-914c-f340e8bef00d/resource/86693f64-4ae7-4476-814e-9cddfda3024a/download/20261215_gtfs.zip'] },
+    { key: 'gr-metroath', name: 'STASY · métro et tram d’Athènes', offer: 'STASY', pays: 'GR', licence: 'cc-by-4.0', decale: -3600, urls: ['https://gtfs.sorunome.de/athensmetro.zip'] },
+    { key: 'gr-metrothess', name: 'Métro de Thessalonique', offer: 'Thessaloniki Metro', pays: 'GR', licence: 'cc-by-4.0', decale: -3600, urls: ['https://gtfs.sorunome.de/thessmetro.zip'] },
     { key: 'es-madleger', name: 'Metro Ligero · Madrid', offer: 'Metro Ligero', pays: 'ES', licence: 'Powered by CRTM', urls: ['https://www.arcgis.com/sharing/rest/content/items/aaed26cc0ff64b0c947ac0bc3e033196/data'] },
     { key: 'es-amb', name: 'AMB · bus de Barcelone', offer: 'AMB', pays: 'ES', licence: 'AMB dades obertes', urls: ['https://www.ambmobilitat.cat/OpenData/google_transit.zip'] },
     { key: 'es-trambaix', name: 'TRAM Barcelona · Trambaix', offer: 'TRAM Barcelona', pays: 'ES', licence: 'TRAM open data', urls: ['https://opendata.tram.cat/GTFS/zip/TBX.zip'] },
@@ -652,24 +659,24 @@ const main = async () => {
     if (ONLY && !ONLY.test('pays ' + v.key)) continue;
     if (v.cle && !v.urls.length) { log('sans clé', v.key); continue; }
     let fait = false;
-    if (v.ckan) try { const j = await (await fetch(v.ckan, { headers: UA })).json(); v.urls = (j.resources || []).filter((r) => /\.zip/i.test(r.url || '')).sort((a, b) => String(b.created_at).localeCompare(String(a.created_at))).slice(0, 3).map((r) => r.url); } catch (e) { v.urls = []; log('KO', v.key, e.message); }
+    if (v.ckan) try { const j = await (await fetch(v.ckan, { headers: UA })).json(); v.urls = ((j.result || j).resources || []).filter((r) => /gtfs[^/]*\.zip|\.zip/i.test(r.url || '') && (!j.result || /^GTFS/i.test(r.name || ''))).sort((a, b) => String(b.created_at || b.created).localeCompare(String(a.created_at || a.created))).slice(0, 3).map((r) => r.url); } catch (e) { v.urls = []; log('KO', v.key, e.message); }
     if (v.source) try {
       let fichiers;
       if (v.source === 'tfl') fichiers = await tfl(log);
       else { const r = await fetch(v.urls[0], { headers: UA, signal: AbortSignal.timeout(900000) }); if (!r.ok) throw new Error('HTTP ' + r.status); fichiers = netex(gunzipSync(Buffer.from(await r.arrayBuffer())).toString('utf8'), v.netex); }
       const st = await buildNetwork(v.key, null, v, grid, { sansRails: true, op: true, decale: v.decale, fichiers });
       total += st.rows; ok++; fait = true;
-      nets.push({ key: v.key, name: v.name, offer: v.offer, scolaire: false, area: v.name, publisher: v.offer, licence: v.licence, page: '', resource: v.urls[0], rt: DIRECT[v.key] || [], rtTitles: [], pays: v.pays, ...st });
+      nets.push({ key: v.key, name: v.name, offer: v.offer, scolaire: false, area: v.name, publisher: v.offer, licence: v.licence, page: '', resource: v.urls[0], ...(v.lib ? { lib: v.lib } : {}), rt: DIRECT[v.key] || [], rtTitles: [], pays: v.pays, ...st });
       log('OK', v.key, st.stops, 'arrêts', st.trips, 'courses');
     } catch (e) { log('KO', v.key, e.stack); }
     else for (const u of v.urls) try {
       const res = await fetch(u, { headers: /nap\.transportes/.test(u) ? { ...UA, ApiKey: process.env.NAP_ES_KEY } : /tramalicante/.test(u) ? { 'User-Agent': 'Mozilla/5.0' } : UA, redirect: 'follow', signal: AbortSignal.timeout(900000) });
       if (!res.ok) throw new Error('HTTP ' + res.status);
       const buf = Buffer.from(await res.arrayBuffer());
-      const st = await buildNetwork(v.key, buf, v, grid, { sansRails: true, op: true, decoupe: v.decoupe, decale: v.decale, sauf: v.sauf });
+      const st = await buildNetwork(v.key, buf, v, grid, { sansRails: true, op: true, decoupe: v.decoupe, decale: v.decale, sauf: v.sauf, prolonge: v.prolonge, sansLigne: v.sansLigne });
       if (!st.trips) throw new Error('aucune course à venir');
       total += st.rows; ok++; fait = true;
-      const fiche = (key, name, offer, x) => nets.push({ key, name, offer, scolaire: false, area: v.name, publisher: offer || v.name, licence: v.licence, page: '', resource: v.cle ? u.split('?')[0] : u, rt: DIRECT[v.key] || [], rtTitles: [], pays: v.pays, ...x });
+      const fiche = (key, name, offer, x) => nets.push({ key, name, offer, scolaire: false, area: v.name, publisher: offer || v.name, licence: v.licence, page: '', resource: v.cle ? u.split('?')[0] : u, ...(v.lib ? { lib: v.lib } : {}), rt: DIRECT[v.key] || [], rtTitles: [], pays: v.pays, ...x });
       if (st.parts) for (const { key, rail, op, ...x } of st.parts) fiche(key, rail ? v.name + ' · trains' : op || v.name, rail ? '' : op || v.offer || '', x); else fiche(v.key, v.name, v.offer, st);
       log('OK', v.key, Math.round(buf.length / 1e6), 'Mo ·', st.stops, 'arrêts', st.trips, 'courses', st.rows, 'horaires', st.parts ? '· ' + st.parts.length + ' zones' : '', '·', v.cle ? '' : u);
       break;
