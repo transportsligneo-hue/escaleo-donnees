@@ -40,6 +40,7 @@ jobs:
             osmium tags-filter -O /tmp/x.pbf nwr/amenity=charging_station,fuel -o /tmp/y.pbf && osmium export -O /tmp/y.pbf --add-unique-id=type_id --geometry-types=point,polygon -f geojsonseq -o /tmp/p/$cc.geojsonseq
             rm -f /tmp/x.pbf; ls -la /tmp/p/$cc.geojsonseq
           done
+          curl -sL https://download.openstreetmap.fr/extracts/europe/ | grep -oE 'href="[a-z_-]+-latest.osm.pbf"' | tr '\n' ' '
           true
       - uses: actions/upload-artifact@v4
         with:
@@ -65,7 +66,7 @@ jobs:
       - name: Publier sur la branche bornes
         run: |
           cd sortie-bornes && [ "$(ls f | wc -l)" -gt 500 ]
-          cp /tmp/log.txt .
+          cp /tmp/log.txt .; curl -sL https://download.openstreetmap.fr/extracts/europe/ | grep -oE '>[a-z_-]+(-latest.osm.pbf|/)<' | tr '\n' ' ' >> log.txt
           echo "Bornes et stations-service. (c) les contributeurs d'OpenStreetMap, licence ODbL. Pays-Bas : NDW. Suisse : Office federal de l'energie (OFEN)." > README.md
           git init -q -b bornes
           git config user.name "escaleo-bot"

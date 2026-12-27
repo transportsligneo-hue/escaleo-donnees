@@ -5,6 +5,7 @@
 import { readFileSync, writeFileSync, mkdirSync, existsSync, createReadStream } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { gunzipSync } from 'node:zlib';
+const RESTE = { NL: [], CH: [] }; // OpenStreetMap, gardé de côté si le registre officiel ne répond pas
 const OUT = 'sortie-bornes', B = new Map(), F = new Map(), log = (...a) => console.log(...a);
 const r5 = (x) => Math.round(x * 1e5) / 1e5, cle = (lo, la) => Math.floor(la * 2) + '_' + Math.floor(lo * 2);
 const mets = (M, lo, la, v) => { const k = cle(lo, la); (M.get(k) || M.set(k, []).get(k)).push(v); };
@@ -21,12 +22,12 @@ async function osm(cc, f) {
       const c = (/^yes$/.test(t['fuel:diesel'] || '') ? 1 : 0) | (/yes/.test(t['fuel:octane_95'] || '') ? 2 : 0) | (/yes/.test((t['fuel:e10'] || '')) ? 4 : 0) | (/yes/.test(t['fuel:octane_98'] || '') ? 8 : 0) | (/yes/.test(t['fuel:e85'] || '') ? 16 : 0) | (/yes/.test(t['fuel:lpg'] || '') ? 32 : 0);
       mets(F, lo, la, [e.id || cc + s, r5(lo), r5(la), (t.brand || t.operator || '').slice(0, 40), (t.name || '').slice(0, 60), ad, (t['addr:city'] || '').slice(0, 40), t['addr:postcode'] || '', h24, c, cc]); s++; continue;
     }
-    if (cc === 'NL' || cc === 'CH') continue; // registre officiel, plus complet
     if (t.motorcar === 'no' || (t.bicycle === 'yes' && !t.motorcar && !Object.keys(t).some((k) => /^socket:type2/.test(k)))) continue;
     let kw = 0, n = 0; for (const k in t) { if (/output|maxpower|power_output/.test(k)) kw = Math.max(kw, kwDe(t[k])); if (/^socket:(type2|type2_cable|type2_combo|chademo|tesla_supercharger|tesla_supercharger_ccs)$/.test(k)) n += parseInt(t[k]) || 0; }
     const pr = (t['socket:type2'] || t['socket:type2_cable'] ? 1 : 0) | (t['socket:type2_combo'] || t['socket:tesla_supercharger_ccs'] ? 2 : 0) | (t['socket:chademo'] ? 4 : 0) | (t['socket:schuko'] || t['socket:typee'] ? 8 : 0);
     const pay = (t['payment:credit_cards'] === 'yes' || t['payment:contactless'] === 'yes' || t['payment:visa'] === 'yes' ? 1 : 0) | (t.fee === 'no' ? 4 : 0) | (t['payment:app'] === 'yes' || t['payment:membership_card'] === 'yes' ? 8 : 0);
-    mets(B, lo, la, [r5(lo), r5(la), Math.round(kw), parseInt(t.capacity) || n || 1, pr, pay, /customers/.test(t.access || '') ? 1 : 0, (t.name || '').slice(0, 80), (t.brand || t.network || t.operator || '').slice(0, 50), [ad, t['addr:city']].filter(Boolean).join(', ').slice(0, 100), h24, cc]); b++;
+    const M = RESTE[cc] ? { push: (v) => RESTE[cc].push([lo, la, v]) } : null, pose = (v) => (M ? M.push(v) : mets(B, lo, la, v));
+    pose([r5(lo), r5(la), Math.round(kw), parseInt(t.capacity) || n || 1, pr, pay, /customers/.test(t.access || '') ? 1 : 0, (t.name || '').slice(0, 80), (t.brand || t.network || t.operator || '').slice(0, 50), [ad, t['addr:city']].filter(Boolean).join(', ').slice(0, 100), h24, cc]); b++;
   }
   log(cc, b, 'bornes', s, 'stations');
 }
@@ -43,7 +44,7 @@ async function ndw() {
   log('NL', n, 'bornes officielles'); if (n < 1000) throw new Error('trop peu');
 }
 async function suisse() {
-  const j = await pull('https://data.geo.admin.ch/ch.bfe.ladestellen-elektromobilitaet/data/oicp/ch.bfe.ladestellen-elektromobilitaet.json'); const S = new Map();
+  const j = await pull('https://data.geo.admin.ch/ch.bfe.ladestellen-elektromobilitaet/data/oicp/ch.bfe.ladestellen-elektromobilitaet.json'); log('CH clés', Object.keys(j).join(), JSON.stringify(j).slice(0, 900)); const S = new Map();
   for (const o of j.EVSEData || []) for (const r of o.EVSEDataRecord || []) {
     const [la, lo] = String((r.GeoCoordinates || {}).Google || '').split(/[ ,]+/).map(Number); if (!la || !lo) continue; const k = lo.toFixed(4) + ',' + la.toFixed(4);
     let s = S.get(k); if (!s) { const nm = (r.ChargingStationNames || [])[0]; S.set(k, (s = [r5(lo), r5(la), 0, 0, 0, 0, 0, String((nm && nm.value) || r.ChargingStationName || '').slice(0, 80), String(o.OperatorName || '').slice(0, 50), [r.Address && [r.Address.Street, r.Address.HouseNum].filter(Boolean).join(' '), r.Address && r.Address.City].filter(Boolean).join(', ').slice(0, 100), r.IsOpen24Hours ? 1 : 0, 'CH'])); }
@@ -53,5 +54,5 @@ async function suisse() {
   for (const s of S.values()) mets(B, s[0], s[1], s); log('CH', S.size, 'bornes officielles'); if (S.size < 1000) throw new Error('trop peu');
 }
 for (const a of process.argv.slice(2)) { const [cc, f] = a.split('='); if (existsSync(f)) await osm(cc, f).catch((e) => log('KO', cc, e.message)); }
-for (const [cc, g] of [['NL', ndw], ['CH', suisse]]) await g().catch((e) => log('KO', cc, e.message));
+for (const [cc, g] of [['NL', ndw], ['CH', suisse]]) await g().catch((e) => { log('KO', cc, e.message, '→ OpenStreetMap', RESTE[cc].length); for (const [lo, la, v] of RESTE[cc]) mets(B, lo, la, v); });
 for (const [d, M, i] of [['b', B, 0], ['f', F, 1]]) { mkdirSync(`${OUT}/${d}`, { recursive: true }); let n = 0; for (const [k, L] of M) { writeFileSync(`${OUT}/${d}/${k}.json`, JSON.stringify(L)); n += L.length; } log(d, n, 'en', M.size, 'carreaux'); }
