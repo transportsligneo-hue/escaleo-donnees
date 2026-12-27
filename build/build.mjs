@@ -481,6 +481,29 @@ const main = async () => {
       }
     }
   }
+  // Belgique : les quatre opérateurs, données ouvertes (CC BY 4.0, TEC en CC0), avec une adresse de secours pour chacun
+  const VOISINS = [
+    { key: 'be-sncb', name: 'SNCB · trains de Belgique', offer: 'SNCB', publisher: 'SNCB-NMBS', licence: 'cc-by-4.0', urls: ['https://data.gtfs.be/sncb/gtfs/be-sncb-gtfs.zip', 'https://gtfs.irail.be/nmbs/gtfs/latest.zip'] },
+    { key: 'be-stib', name: 'STIB · Bruxelles', offer: 'STIB', publisher: 'STIB-MIVB', licence: 'cc-by-4.0', urls: ['https://data.gtfs.be/stib/gtfs/be-stib-gtfs.zip', 'https://gtfs.irail.be/mivb/gtfs/latest.zip', 'https://gtfs.irail.be/mivb/mivb-gtfs.zip'] },
+    { key: 'be-tec', name: 'TEC · Wallonie', offer: 'TEC', publisher: 'TEC', licence: 'cc0', urls: ['https://opendata.tec-wl.be/Current%20GTFS/TEC-GTFS.zip', 'https://data.gtfs.be/tec/gtfs/be-tec-gtfs.zip'] },
+    { key: 'be-delijn', name: 'De Lijn · Flandre', offer: 'De Lijn', publisher: 'De Lijn', licence: 'cc-by-4.0', urls: ['https://data.gtfs.be/delijn/gtfs/be-delijn-gtfs.zip', 'https://gtfs.irail.be/de-lijn/gtfs/latest.zip', 'https://gtfs.irail.be/de-lijn/de_lijn-gtfs.zip'] },
+  ];
+  for (const v of VOISINS) {
+    if (ONLY && !ONLY.test(v.key)) continue;
+    let fait = false;
+    for (const u of v.urls) try {
+      const res = await fetch(u, { headers: UA, redirect: 'follow', signal: AbortSignal.timeout(600000) });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const buf = Buffer.from(await res.arrayBuffer());
+      const st = await buildNetwork(v.key, buf, v, grid);
+      if (!st.trips) throw new Error('aucune course à venir');
+      total += st.rows; ok++; fait = true;
+      nets.push({ key: v.key, name: v.name, offer: v.offer, scolaire: false, area: 'Belgique', publisher: v.publisher, licence: v.licence, page: 'https://www.transportdata.be/', resource: u, rt: [], rtTitles: [], pays: 'BE', ...st });
+      log('OK', v.key, Math.round(buf.length / 1e6), 'Mo ·', st.stops, 'arrêts', st.trips, 'courses', st.rows, 'horaires ·', u);
+      break;
+    } catch (e) { log('KO', v.key, u, '·', e.message); }
+    if (!fait) ko++;
+  }
   try { const n = await buildIdfm(grid); nets.push(n); log('OK idfm', n.stops, 'arrêts'); } catch (e) { log('KO idfm ·', e.message); }
   // Île-de-France : horaires du métro, du RER, du Transilien et du tram (les bus restent servis en direct par PRIM)
   if (!ONLY || ONLY.test('idfm metro rer')) try {
