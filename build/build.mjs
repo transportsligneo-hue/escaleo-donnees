@@ -314,7 +314,7 @@ async function buildNetwork(key, buf, info, grid, opts = {}) {
     const dep = sec(r[h.departure_time]) ?? sec(r[h.arrival_time]);
     const seq = +r[h.stop_sequence];
     // 1 = pas de montée, 2 = pas de descente, 4 = montée à réserver, 8 = descente à réserver
-    const pu = r[h.pickup_type], dr = r[h.drop_off_type], fl = (pu === '1' ? 1 : pu === '2' || pu === '3' ? 4 : 0) | (dr === '1' ? 2 : dr === '2' || dr === '3' ? 8 : 0);
+    const pu = r[h.pickup_type], dr = r[h.drop_off_type], fl = (pu === '1' ? 1 : pu === '2' ? 4 : 0) | (dr === '1' ? 2 : dr === '2' ? 8 : 0); // « 3 » = faire signe au conducteur : rien à réserver
     if (fl) (trips[t].fl = trips[t].fl || new Map()).set(seq, fl);
     trips[t].st.push(seq, si, dep === null ? -1 : dep);
     rows++;
@@ -430,7 +430,16 @@ function decouper(base, net, grid, rows, f = 1) {
   }
   return { parts: out, trips: net.trips.length, stops: net.stops.length, rows };
 }
+const CREE = new Date().toISOString(); // numéro de la nuit : l'appli ne mélange jamais les horaires de deux nuits
 function ecrire(key, net, grid, rows) {
+  net.v = 3; net.id = CREE;
+  // les longs tracés sont rangés à part, par petits paquets : on ne les lit que pour les trajets affichés
+  for (const [nom, lot, f, n] of [['shapes', 40, 's', 'gs'], ['segs', 250, 't', 'gt']]) {
+    const L = net[nom]; delete net[n]; if (!L || !L.length || JSON.stringify(L).length < 4e5) continue;
+    mkdirSync(`${OUT}/n/${key}`, { recursive: true });
+    for (let i = 0; i < L.length; i += lot) writeFileSync(`${OUT}/n/${key}/${f}${i / lot}.json.gz`, gzipSync(JSON.stringify({ id: CREE, l: L.slice(i, i + lot) }), { level: 9 }));
+    net[n] = [lot, L.length]; net[nom] = [];
+  }
   const { routes, stops: keptStops, pats, trips: tout, tz } = net;
   mkdirSync(`${OUT}/n/${key}`, { recursive: true });
   const gz = gzipSync(JSON.stringify(net), { level: 9 });
@@ -509,6 +518,7 @@ async function reprendre(nets, grid, pays, faits, vides) {
         const r = await fetch(`${U}n/${n.key}/net.json.gz`, { headers: UA, signal: AbortSignal.timeout(120000) }); if (!r.ok) throw new Error('HTTP ' + r.status);
         const net = JSON.parse(gunzipSync(Buffer.from(await r.arrayBuffer())).toString('utf8')), z = [1, 2, 3].map((i) => new Date(Date.now() + i * 864e5).toISOString().slice(0, 10).replace(/-/g, ''));
         if (!Object.values(net.cal.w).some((w) => w[1] <= z[2] && w[2] >= z[0]) && !z.some((d) => Object.values(net.cal.d[d] || {}).includes(1))) continue; // plus de service prévu : rien à garder
+        for (const [nom, f, g] of [['shapes', 's', 'gs'], ['segs', 't', 'gt']]) if (net[g]) { const [lot, nb] = net[g], P = []; for (let i = 0; i < nb; i += lot) P.push(fetch(`${U}n/${n.key}/${f}${i / lot}.json.gz`, { headers: UA, signal: AbortSignal.timeout(60000) }).then(async (q) => { if (!q.ok) throw new Error('tracé ' + q.status); return JSON.parse(gunzipSync(Buffer.from(await q.arrayBuffer())).toString('utf8')).l; })); net[nom] = (await Promise.all(P)).flat(); }
         const st = ecrire(n.key, net, grid, 0); nets.push({ ...n, ...st, rows: n.rows, repris: depuis }); la.add(n.key); log('REPRIS', n.key, n.name, '· depuis', depuis);
       } catch (e) { log('reprise impossible', n.key, e.message); }
     }
@@ -681,6 +691,12 @@ const main = async () => {
     { key: 'ee', name: 'Estonie', offer: '', pays: 'EE', licence: 'cc-by', decale: -3600, decoupe: 1, urls: ['https://eu-gtfs.remix.com/estonia_unified_gtfs.zip'] },
     { key: 'lt', name: 'Lituanie', offer: '', pays: 'LT', licence: 'open data', decale: -3600, decoupe: 1, urls: ['https://www.visimarsrutai.lt/gtfs/gtfs_all.zip'] },
     { key: 'lv', name: 'Lettonie', offer: '', pays: 'LV', licence: 'cc0', decale: -3600, decoupe: 1, urls: ['https://www.atd.lv/sites/default/files/GTFS/gtfs-latvia-lv.zip'] },
+    // trains d'Europe centrale : tout le pays, avec les liaisons internationales
+    { key: 'cz-trains', name: 'Trains de Tchéquie', offer: '', pays: 'CZ', licence: 'cc0', types: 'rail', urls: ['https://motis.obehy.cz/get-feeds/cz-czptt-gtfs.zip'] },
+    { key: 'pl-trains', name: 'Trains de Pologne', offer: '', pays: 'PL', licence: 'cc-by-4.0', types: 'rail', urls: ['https://gtfs.kasznia.net/static/polish-trains.zip'] },
+    { key: 'hu-trains', name: 'MÁV · trains de Hongrie', offer: 'MÁV', pays: 'HU', licence: 'cc0', types: 'rail', urls: ['https://jbb.ghsq.de/gtfs/hu-m%C3%A1v_szem%C3%A9lysz%C3%A1ll%C3%ADt%C3%A1si_zrt..gtfs.zip'] },
+    { key: 'ro-trains', name: 'Trains de Roumanie', offer: '', pays: 'RO', licence: 'OGL-ROU', types: 'rail', decale: -3600, urls: ['https://files.mobilitydatabase.org/mdb-3236/latest.zip'] },
+    { key: 'bg-trains', name: 'BDŽ · trains de Bulgarie', offer: 'BDŽ', pays: 'BG', licence: 'cc-by-4.0', types: 'rail', decale: -3600, urls: ['https://gtfs.livetransport.eu/gtfs/bdz.zip'] },
     { key: 'cz-prague', name: 'PID · Prague', offer: 'PID', pays: 'CZ', licence: 'cc-by-4.0', decoupe: 1, urls: ['https://data.pid.cz/PID_GTFS.zip'] },
     { key: 'cz-brno', name: 'IDS JMK · Brno', offer: 'IDS JMK', pays: 'CZ', licence: 'cc-by-4.0', decoupe: 1, urls: ['https://www.arcgis.com/sharing/rest/content/items/379d2e9a7907460c8ca7fda1f3e84328/data'] },
     { key: 'sk-bratislava', name: 'DPB · Bratislava', offer: 'DPB', pays: 'SK', licence: 'cc-by-4.0', urls: ['https://www.arcgis.com/sharing/rest/content/items/aba12fd2cbac4843bc7406151bc66106/data'] },
@@ -747,7 +763,7 @@ const main = async () => {
   } catch (e) { ko++; log('KO idfm-ferre ·', e.message); }
   if (!ONLY) await reprendre(nets, grid, VOISINS.map((v) => v.key), faits, vides);
   for (const [k, v] of Object.entries(grid)) writeFileSync(`${OUT}/g/${k}.json`, JSON.stringify(v));
-  writeFileSync(`${OUT}/networks.json`, JSON.stringify({ built: new Date().toISOString(), source: 'transport.data.gouv.fr', networks: nets }));
+  writeFileSync(`${OUT}/networks.json`, JSON.stringify({ built: new Date().toISOString(), id: CREE, source: 'transport.data.gouv.fr', networks: nets }));
   log(`Terminé : ${ok} réseaux, ${ko} en échec, ${total} horaires, ${Object.keys(grid).length} carreaux`);
 };
 main().catch((e) => { console.error(e); process.exit(1); });
