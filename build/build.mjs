@@ -743,9 +743,9 @@ const main = async () => {
     { key: 'pl-poznan', name: 'ZTM · Poznań', offer: 'ZTM Poznań', pays: 'PL', licence: 'open data', urls: ['https://www.ztm.poznan.pl/pl/dla-deweloperow/getGTFSFile'] },
     { key: 'pl-szczecin', name: 'ZDiTM · Szczecin', offer: 'ZDiTM', pays: 'PL', licence: 'cc0', urls: ['https://www.zditm.szczecin.pl/storage/gtfs/gtfs.zip'] },
     { key: 'si', name: 'Bus de Slovénie', offer: '', pays: 'SI', licence: 'cc-by-sa-4.0 DUJPP', decoupe: 1, sauf: /ljubljanski potni/i, urls: ['https://dujpp.si/gtfs/dujpp-ijpp.zip'] },
-    { key: 'it-bologne', name: 'TPER · Bologne', offer: 'TPER', pays: 'IT', licence: 'cc-by-3.0', tper: 'gommagtfsbo' },
-    { key: 'it-bolognemex', name: 'Marconi Express · Bologne', offer: 'TPER', pays: 'IT', licence: 'cc-by-3.0', tper: 'gtfsmex' },
-    { key: 'it-ferrare', name: 'TPER · Ferrare', offer: 'TPER', pays: 'IT', licence: 'cc-by-3.0', tper: 'gommagtfsfe' },
+    { key: 'it-bologne', name: 'TPER · Bologne', offer: 'TPER', pays: 'IT', licence: 'cc-by-3.0', tper: 'gommagtfsbo', version: '20261201' },
+    { key: 'it-bolognemex', name: 'Marconi Express · Bologne', offer: 'TPER', pays: 'IT', licence: 'cc-by-3.0', tper: 'gtfsmex', version: '20260421' },
+    { key: 'it-ferrare', name: 'TPER · Ferrare', offer: 'TPER', pays: 'IT', licence: 'cc-by-3.0', tper: 'gommagtfsfe', version: '20261105' },
     { key: 'si-ljubljana', name: 'LPP · Ljubljana', offer: 'LPP', pays: 'SI', licence: 'open data', urls: ['https://data.lpp.si/api/gtfs/feed.zip'] },
     { key: 'hr-zagreb', name: 'ZET · Zagreb', offer: 'ZET', pays: 'HR', licence: 'open data', urls: ['https://zet.hr/gtfs-scheduled/latest'] },
     { key: 'hr-trains', name: 'HŽ · trains de Croatie', offer: 'HŽ', pays: 'HR', licence: 'open data', urls: ['https://www.hzpp.hr/GTFS_files.zip'] },
@@ -757,7 +757,16 @@ const main = async () => {
     if (v.cle && !v.urls.length) { log('sans clé', v.key); continue; }
     let fait = false, passager = 0;
     if (v.ckan) try { const j = await (await fetch(v.ckan, { headers: UA })).json(); v.urls = ((j.result || j).resources || []).filter((r) => /gtfs[^/]*\.zip|\.zip/i.test(r.url || '') && (!j.result || /^GTFS/i.test(r.name || ''))).sort((a, b) => String(b.created_at || b.created).localeCompare(String(a.created_at || a.created))).slice(0, 3).map((r) => r.url); } catch (e) { v.urls = []; log('KO', v.key, e.message); }
-    if (v.tper) try { const u = 'https://solweb.tper.it/web/tools/open-data/open-data', h = await (await fetch(u + '-detail.aspx?source=tper.it&filename=' + v.tper, { headers: UA, signal: AbortSignal.timeout(60000) })).text(), n = [...h.matchAll(/version=(\d{8})/g)].map((m) => m[1]).sort().pop(); if (!n) throw new Error('version introuvable'); v.urls = [u + '-download.aspx?source=solweb.tper.it&filename=' + v.tper + '&version=' + n + '&format=zip']; } catch (e) { v.urls = []; log('KO', v.key, e.message); }
+    if (v.tper) {
+      // la page de TPER répond parfois vide : trois essais, puis la dernière version connue (un fichier périmé est refusé plus loin)
+      const u = 'https://solweb.tper.it/web/tools/open-data/open-data'; let n = '';
+      for (let i = 0; i < 3 && !n; i++) try {
+        if (i) await new Promise((r) => setTimeout(r, 30000));
+        const r = await fetch(u + '-detail.aspx?source=tper.it&filename=' + v.tper, { headers: UA, signal: AbortSignal.timeout(60000) }), h = await r.text();
+        n = [...h.matchAll(/version=(\d{8})/g)].map((m) => m[1]).sort().pop() || ''; if (!n) log('TPER', v.key, 'HTTP', r.status, h.length, 'caractères', h.replace(/<[^>]*>|\s+/g, ' ').trim().slice(0, 120));
+      } catch (e) { log('TPER', v.key, e.message); }
+      v.urls = [u + '-download.aspx?source=solweb.tper.it&filename=' + v.tper + '&version=' + (n || v.version) + '&format=zip'];
+    }
     if (v.slovaque) try { const j = await (await fetch('https://data.slovensko.sk/datasets/search', { method: 'POST', headers: { ...UA, 'Content-Type': 'application/json' }, body: JSON.stringify({ language: 'sk', page: 1, pageSize: 1, filters: { id: ['ebeeedf1-aca2-451a-bdc0-35d536714888'] }, requiredFacets: [] }) })).json(); v.urls = [j.items[0].distributions[0].downloadUrl]; } catch (e) { log('KO', v.key, 'catalogue slovaque', e.message); }
     if (v.source) try {
       let fichiers;
