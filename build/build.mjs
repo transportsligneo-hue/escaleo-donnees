@@ -494,6 +494,27 @@ async function buildIdfm(grid) {
   return { key: 'idfm', name: 'Île-de-France Mobilités', area: 'Île-de-France', publisher: 'Île-de-France Mobilités', licence: 'odc-odbl', rt: [], prim: true, stops: stops.size, routes: Object.keys(lines).length };
 }
 
+// ---------- une source en panne cette nuit : on garde ses derniers horaires connus (dix jours au plus) ----------
+const VEILLE = ['https://raw.githubusercontent.com/transportsligneo-hue/escaleo-donnees/data/', 'https://raw.githubusercontent.com/transportsligneo-hue/escaleo-donnees/06c48a227ca88add62b1cf2a06b78895664f081d/']; // la seconde : données complètes du 27/12/2026
+async function reprendre(nets, grid, pays, faits, vides) {
+  const la = new Set(nets.map((n) => n.key)), auj = new Date().toISOString().slice(0, 10), jeu = (k) => k.replace(/-\d+$/, ''), J = new Set([...faits].map(jeu));
+  const base = (k) => pays.filter((p) => k === p || new RegExp('^' + p + '-(-?\\d+_-?\\d+|rail)$').test(k)).sort((a, b) => b.length - a.length)[0];
+  for (const U of VEILLE) {
+    let L; try { const r = await fetch(U + 'networks.json', { headers: UA, signal: AbortSignal.timeout(60000) }); if (!r.ok) continue; L = (await r.json()).networks; } catch { continue; }
+    for (const n of L) {
+      if (la.has(n.key) || vides.has(n.key) || n.key === 'idfm') continue;
+      const b = base(n.key), idf = /^idfm-(ferre|bus)/.exec(n.key); if (b ? faits.has(b) : idf ? nets.some((x) => x.key.startsWith(idf[0])) : J.has(jeu(n.key))) continue;
+      const depuis = n.repris || auj; if (new Date(auj) - new Date(depuis) > 10 * 864e5) continue;
+      try {
+        const r = await fetch(`${U}n/${n.key}/net.json.gz`, { headers: UA, signal: AbortSignal.timeout(120000) }); if (!r.ok) throw new Error('HTTP ' + r.status);
+        const net = JSON.parse(gunzipSync(Buffer.from(await r.arrayBuffer())).toString('utf8')), z = [1, 2, 3].map((i) => new Date(Date.now() + i * 864e5).toISOString().slice(0, 10).replace(/-/g, ''));
+        if (!Object.values(net.cal.w).some((w) => w[1] <= z[2] && w[2] >= z[0]) && !z.some((d) => Object.values(net.cal.d[d] || {}).includes(1))) continue; // plus de service prévu : rien à garder
+        const st = ecrire(n.key, net, grid, 0); nets.push({ ...n, ...st, rows: n.rows, repris: depuis }); la.add(n.key); log('REPRIS', n.key, n.name, '· depuis', depuis);
+      } catch (e) { log('reprise impossible', n.key, e.message); }
+    }
+  }
+}
+
 // ---------- programme ----------
 const main = async () => {
   rmSync(OUT, { recursive: true, force: true });
@@ -517,7 +538,7 @@ const main = async () => {
   const isIdfm = (d) => /le-de-france mobilit|IDFM/i.test((d.publisher && d.publisher.name || '') + ' ' + (d.title || ''));
   const transit = all.filter((d) => d.type === 'public-transit' && !/agr[ée]gat|aggregat/i.test(d.title || '') && !isIdfm(d) && !(OFFRES.get(d.id) || {}).agg);
   log(transit.length, 'jeux de transport public');
-  const grid = {}, nets = [];
+  const grid = {}, nets = [], faits = new Set(), vides = new Set(); // faits : jeux lus cette nuit ; vides : lus, mais sans aucune course à venir
   let ok = 0, ko = 0, total = 0;
   for (const d of transit) {
     if (ONLY && !ONLY.test(d.title + ' ' + d.slug)) continue;
@@ -533,7 +554,7 @@ const main = async () => {
         const buf = Buffer.from(await res.arrayBuffer());
         if (buf.length > MAX_ZIP) throw new Error(`trop gros (${Math.round(buf.length / 1e6)} Mo)`);
         const st = await buildNetwork(key, buf, d, grid);
-        total += st.rows; ok++;
+        total += st.rows; ok++; faits.add(key);
         nets.push({
           key, name: d.title, offer: ((OFFRES.get(d.id) || {}).offer || '').includes(',') ? '' : (OFFRES.get(d.id) || {}).offer || '', scolaire: !!(OFFRES.get(d.id) || {}).sco, area: d.covered_area && (d.covered_area.name || d.covered_area.type) || '', publisher: d.publisher && d.publisher.name || '',
           licence: d.licence || '', page: d.page_url || '', resource: r.title || '', rt: rt.map((x) => x.url), rtTitles: rt.map((x) => x.title),
@@ -541,7 +562,7 @@ const main = async () => {
         });
         log('OK', key, d.title, '·', st.stops, 'arrêts', st.trips, 'courses', st.rows, 'horaires');
       } catch (e) {
-        ko++;
+        ko++; if (/aucune course|incomplet/.test(e.message)) vides.add(key);
         log('KO', key, d.title, '·', e.message);
       }
     }
@@ -701,7 +722,7 @@ const main = async () => {
       log('OK', v.key, Math.round(buf.length / 1e6), 'Mo ·', st.stops, 'arrêts', st.trips, 'courses', st.rows, 'horaires', st.parts ? '· ' + st.parts.length + ' zones' : '', '·', v.cle ? '' : u);
       break;
     } catch (e) { log('KO', v.key, v.cle ? '' : u, '·', v.cle ? String(e.message).replace(/https?:\S+/g, '') : e.message); }
-    if (!fait) ko++;
+    if (fait) faits.add(v.key); else ko++;
   }
   if (!ONLY || ONLY.test('idfm')) try { const n = await buildIdfm(grid); nets.push(n); log('OK idfm', n.stops, 'arrêts'); } catch (e) { log('KO idfm ·', e.message); }
   // Île-de-France : horaires du métro, du RER, du Transilien et du tram (les bus restent servis en direct par PRIM)
@@ -724,6 +745,7 @@ const main = async () => {
       total += sb.rows; log('OK idfm-bus', sb.stops, 'arrêts', sb.trips, 'courses', sb.rows, 'horaires ·', sb.parts.length, 'zones');
     } catch (e) { log('KO idfm-bus ·', e.message); }
   } catch (e) { ko++; log('KO idfm-ferre ·', e.message); }
+  if (!ONLY) await reprendre(nets, grid, VOISINS.map((v) => v.key), faits, vides);
   for (const [k, v] of Object.entries(grid)) writeFileSync(`${OUT}/g/${k}.json`, JSON.stringify(v));
   writeFileSync(`${OUT}/networks.json`, JSON.stringify({ built: new Date().toISOString(), source: 'transport.data.gouv.fr', networks: nets }));
   log(`Terminé : ${ok} réseaux, ${ko} en échec, ${total} horaires, ${Object.keys(grid).length} carreaux`);
