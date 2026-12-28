@@ -15,7 +15,7 @@ jobs:
           node-version: 22
       - env:
           NODE_OPTIONS: --max-old-space-size=13000
-          ONLY: '^pays ((cz|pl|hu|sk|ro|bg)-trains|si-nap)$'
+          ONLY: '^pays (sk-trains|cz-bus|pl-(gdansk|gdynia|lublin|bydgoszcz|radom|elblag|katowice|wroclaw|lodz|rzeszow|kielce)|bg-(varna|plovdiv)|ro-(cluj|iasi|brasov|sibiu)|rs-.*|me-.*|al-.*|is-.*|cy-.*|hr-rijeka|it-(bologne|turin|catane|messine))$'
         run: |
           node build/build.mjs 2>&1 | tee /tmp/log.txt; cp /tmp/log.txt out/log.txt; cd out
           git init -q -b essai-eu-data && git config user.name escaleo-bot && git config user.email escaleo-bot@users.noreply.github.com

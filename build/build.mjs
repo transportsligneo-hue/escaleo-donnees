@@ -314,7 +314,7 @@ async function buildNetwork(key, buf, info, grid, opts = {}) {
     const dep = sec(r[h.departure_time]) ?? sec(r[h.arrival_time]);
     const seq = +r[h.stop_sequence];
     // 1 = pas de montée, 2 = pas de descente, 4 = montée à réserver, 8 = descente à réserver
-    const pu = r[h.pickup_type], dr = r[h.drop_off_type], fl = (pu === '1' ? 1 : pu === '2' || pu === '3' ? 4 : 0) | (dr === '1' ? 2 : dr === '2' || dr === '3' ? 8 : 0);
+    const pu = r[h.pickup_type], dr = r[h.drop_off_type], fl = (pu === '1' ? 1 : pu === '2' ? 4 : 0) | (dr === '1' ? 2 : dr === '2' ? 8 : 0); // « 3 » = faire signe au conducteur : rien à réserver
     if (fl) (trips[t].fl = trips[t].fl || new Map()).set(seq, fl);
     trips[t].st.push(seq, si, dep === null ? -1 : dep);
     rows++;
@@ -430,7 +430,16 @@ function decouper(base, net, grid, rows, f = 1) {
   }
   return { parts: out, trips: net.trips.length, stops: net.stops.length, rows };
 }
+const CREE = new Date().toISOString(); // numéro de la nuit : l'appli ne mélange jamais les horaires de deux nuits
 function ecrire(key, net, grid, rows) {
+  net.v = 3; net.id = CREE;
+  // les longs tracés sont rangés à part, par petits paquets : on ne les lit que pour les trajets affichés
+  for (const [nom, lot, f, n] of [['shapes', 40, 's', 'gs'], ['segs', 250, 't', 'gt']]) {
+    const L = net[nom]; delete net[n]; if (!L || !L.length || JSON.stringify(L).length < 4e5) continue;
+    mkdirSync(`${OUT}/n/${key}`, { recursive: true });
+    for (let i = 0; i < L.length; i += lot) writeFileSync(`${OUT}/n/${key}/${f}${i / lot}.json.gz`, gzipSync(JSON.stringify({ id: CREE, l: L.slice(i, i + lot) }), { level: 9 }));
+    net[n] = [lot, L.length]; net[nom] = [];
+  }
   const { routes, stops: keptStops, pats, trips: tout, tz } = net;
   mkdirSync(`${OUT}/n/${key}`, { recursive: true });
   const gz = gzipSync(JSON.stringify(net), { level: 9 });
@@ -509,6 +518,7 @@ async function reprendre(nets, grid, pays, faits, vides) {
         const r = await fetch(`${U}n/${n.key}/net.json.gz`, { headers: UA, signal: AbortSignal.timeout(120000) }); if (!r.ok) throw new Error('HTTP ' + r.status);
         const net = JSON.parse(gunzipSync(Buffer.from(await r.arrayBuffer())).toString('utf8')), z = [1, 2, 3].map((i) => new Date(Date.now() + i * 864e5).toISOString().slice(0, 10).replace(/-/g, ''));
         if (!Object.values(net.cal.w).some((w) => w[1] <= z[2] && w[2] >= z[0]) && !z.some((d) => Object.values(net.cal.d[d] || {}).includes(1))) continue; // plus de service prévu : rien à garder
+        for (const [nom, f, g] of [['shapes', 's', 'gs'], ['segs', 't', 'gt']]) if (net[g]) { const [lot, nb] = net[g], P = []; for (let i = 0; i < nb; i += lot) P.push(fetch(`${U}n/${n.key}/${f}${i / lot}.json.gz`, { headers: UA, signal: AbortSignal.timeout(60000) }).then(async (q) => { if (!q.ok) throw new Error('tracé ' + q.status); return JSON.parse(gunzipSync(Buffer.from(await q.arrayBuffer())).toString('utf8')).l; })); net[nom] = (await Promise.all(P)).flat(); }
         const st = ecrire(n.key, net, grid, 0); nets.push({ ...n, ...st, rows: n.rows, repris: depuis }); la.add(n.key); log('REPRIS', n.key, n.name, '· depuis', depuis);
       } catch (e) { log('reprise impossible', n.key, e.message); }
     }
@@ -685,10 +695,44 @@ const main = async () => {
     { key: 'cz-trains', name: 'Trains de Tchéquie', offer: '', pays: 'CZ', licence: 'cc0', types: 'rail', urls: ['https://motis.obehy.cz/get-feeds/cz-czptt-gtfs.zip'] },
     { key: 'pl-trains', name: 'Trains de Pologne', offer: '', pays: 'PL', licence: 'cc-by-4.0', types: 'rail', urls: ['https://gtfs.kasznia.net/static/polish-trains.zip'] },
     { key: 'hu-trains', name: 'MÁV · trains de Hongrie', offer: 'MÁV', pays: 'HU', licence: 'cc0', types: 'rail', urls: ['https://jbb.ghsq.de/gtfs/hu-m%C3%A1v_szem%C3%A9lysz%C3%A1ll%C3%ADt%C3%A1si_zrt..gtfs.zip'] },
-    { key: 'sk-trains', name: 'Trains de Slovaquie', offer: '', pays: 'SK', licence: 'cc-by', types: 'rail', urls: ['https://data.slovensko.sk/datasety/ebeeedf1-aca2-451a-bdc0-35d536714888'] },
     { key: 'ro-trains', name: 'Trains de Roumanie', offer: '', pays: 'RO', licence: 'OGL-ROU', types: 'rail', decale: -3600, urls: ['https://files.mobilitydatabase.org/mdb-3236/latest.zip'] },
     { key: 'bg-trains', name: 'BDŽ · trains de Bulgarie', offer: 'BDŽ', pays: 'BG', licence: 'cc-by-4.0', types: 'rail', decale: -3600, urls: ['https://gtfs.livetransport.eu/gtfs/bdz.zip'] },
-    { key: 'si-nap', name: 'Slovénie', offer: '', pays: 'SI', licence: 'cc-by-sa-4.0', decoupe: 1, urls: ['https://b2b.nap.si/data/b2b.gtfs'] },
+    // villes et trains ajoutés le 28/12/2026
+    { key: 'sk-trains', name: 'Trains de Slovaquie', offer: '', pays: 'SK', licence: 'cc-by', types: 'rail', slovaque: 1, urls: [] },
+    { key: 'cz-bus', name: 'Bus et tramways de Tchéquie', offer: '', pays: 'CZ', licence: 'cc-by-4.0', decoupe: 1, urls: ['https://motis.obehy.cz/get-feeds/cz-jdf-filtered-gtfs.zip'] },
+    { key: 'pl-gdansk', name: 'ZTM · Gdańsk', offer: 'ZTM Gdańsk', pays: 'PL', licence: 'cc-by-4.0', urls: ['https://ckan.multimediagdansk.pl/dataset/c24aa637-3619-4dc2-a171-a23eec8f2172/resource/30e783e4-2bec-4a7d-bb22-ee3e3b26ca96/download/gtfsgoogle.zip'] },
+    { key: 'pl-gdynia', name: 'ZKM · Gdynia', offer: 'ZKM Gdynia', pays: 'PL', licence: 'cc-by-4.0', urls: ['https://api.zdiz.gdynia.pl/pt/gtfs.zip'] },
+    { key: 'pl-lublin', name: 'ZTM · Lublin', offer: 'ZTM Lublin', pays: 'PL', licence: 'cc0', urls: ['https://mkuran.pl/gtfs/lublin.zip'] },
+    { key: 'pl-bydgoszcz', name: 'ZDMiKP · Bydgoszcz', offer: 'ZDMiKP Bydgoszcz', pays: 'PL', licence: 'cc0', urls: ['https://mkuran.pl/gtfs/bydgoszcz.zip'] },
+    { key: 'pl-radom', name: 'MZDiK · Radom', offer: 'MZDiK Radom', pays: 'PL', licence: 'cc0', urls: ['https://mkuran.pl/gtfs/radom.zip'] },
+    { key: 'pl-elblag', name: 'ZKM · Elbląg', offer: 'ZKM Elbląg', pays: 'PL', licence: 'cc0', urls: ['https://mkuran.pl/gtfs/elblag.zip'] },
+    { key: 'pl-katowice', name: 'ZTM · Katowice et Silésie', offer: 'ZTM', pays: 'PL', licence: 'cc-by-4.0', decoupe: 1, urls: ['https://data.odt.org.pl/gtfs/gzm-extend-gtfs.zip'] },
+    { key: 'pl-wroclaw', name: 'MPK · Wrocław', offer: 'MPK Wrocław', pays: 'PL', licence: 'open data', urls: ['https://data.odt.org.pl/gtfs/wroclaw-gtfs.zip'] },
+    { key: 'pl-lodz', name: 'MPK · Łódź', offer: 'MPK Łódź', pays: 'PL', licence: 'open data', urls: ['https://otwarte.miasto.lodz.pl/wp-content/uploads/2025/06/GTFS.zip'] },
+    { key: 'pl-rzeszow', name: 'ZTM · Rzeszów', offer: 'ZTM Rzeszów', pays: 'PL', licence: 'cc-by-4.0', urls: ['https://www.mpkrzeszow.pl/gtfs/latest.zip'] },
+    { key: 'pl-kielce', name: 'ZTM · Kielce', offer: 'ZTM Kielce', pays: 'PL', licence: 'open data', urls: ['https://ztm.kielce.pl/GTFS/GTFS.zip'] },
+    { key: 'bg-varna', name: 'Varna', offer: 'Gradski transport', pays: 'BG', licence: 'cc-by-4.0', decale: -3600, urls: ['https://gtfs.livetransport.eu/gtfs/varna.zip'] },
+    { key: 'bg-plovdiv', name: 'Plovdiv', offer: 'Transport Plovdiv', pays: 'BG', licence: 'cc-by-4.0', decale: -3600, urls: ['https://gtfs.livetransport.eu/gtfs/plovdiv.zip'] },
+    { key: 'ro-cluj', name: 'CTP · Cluj-Napoca', offer: 'CTP Cluj', pays: 'RO', licence: 'cc-by-sa-4.0', decale: -3600, urls: ['https://files.mobilitydatabase.org/mdb-2121/latest.zip'] },
+    { key: 'ro-iasi', name: 'CTP · Iași', offer: 'CTP Iași', pays: 'RO', licence: 'cc-by-sa-4.0', decale: -3600, urls: ['https://files.mobilitydatabase.org/mdb-2116/latest.zip'] },
+    { key: 'ro-brasov', name: 'RATBV · Brașov', offer: 'RATBV', pays: 'RO', licence: 'odbl-1.0', decale: -3600, urls: ['https://files.mobilitydatabase.org/mdb-2143/latest.zip'] },
+    { key: 'ro-sibiu', name: 'Tursib · Sibiu', offer: 'Tursib', pays: 'RO', licence: 'cc-by-sa-4.0', decale: -3600, urls: ['https://files.mobilitydatabase.org/mdb-2099/latest.zip'] },
+    { key: 'rs-belgrade', name: 'GSP · Belgrade', offer: 'GSP Beograd', pays: 'RS', licence: 'open data', decoupe: 1, urls: ['https://data.gov.rs/sr/datasets/r/729be9a1-7ed9-453d-9a3d-68fa30f07529'] },
+    { key: 'me-trains', name: 'Trains du Monténégro', offer: 'ŽPCG', pays: 'ME', licence: 'odbl-1.0', types: 'rail', urls: ['https://files.mobilitydatabase.org/mdb-2377/latest.zip'] },
+    { key: 'al-tirana', name: 'Tirana', offer: 'Tirana Public Transport', pays: 'AL', licence: 'cc-by-sa-4.0', urls: ['https://files.mobilitydatabase.org/mdb-2345/latest.zip'] },
+    { key: 'is-straeto', name: 'Strætó · Islande', offer: 'Strætó', pays: 'IS', licence: 'cc-by-4.0', decale: 3600, urls: ['https://opendata.straeto.is/data/gtfs/gtfs.zip'] },
+    { key: 'hr-rijeka', name: 'Autotrolej · Rijeka', offer: 'Autotrolej', pays: 'HR', licence: 'cc-by-4.0', urls: ['https://gitlab.com/api/v4/projects/vekejsn%2Fgtfs-generators/packages/generic/rijeka-gtfs/latest/autotrolej_gtfs.zip'] },
+    { key: 'it-bologne', name: 'TPER · Bologne', offer: 'TPER', pays: 'IT', licence: 'cc-by', urls: ['https://solweb.tper.it/web/tools/open-data/open-data-download.aspx?source=solweb.tper.it&filename=gommagtfsbo&version=latest&format=zip'] },
+    { key: 'it-turin', name: 'GTT · Turin', offer: 'GTT', pays: 'IT', licence: 'cc-by', urls: ['https://www.gtt.to.it/open_data/gtt_gtfs.zip'] },
+    { key: 'it-catane', name: 'AMTS · Catane', offer: 'AMTS', pays: 'IT', licence: 'iodl-2.0', urls: ['https://www.amts.ct.it/GTFS/AMTCT.zip'] },
+    { key: 'it-messine', name: 'ATM · Messine', offer: 'ATM Messina', pays: 'IT', licence: 'cc-by-4.0', urls: ['https://www.atmmessinaspa.it/GTFS/GTFS_ATM_SPA.zip'] },
+    { key: 'cy-6', name: 'Limassol', offer: '', pays: 'CY', licence: 'cc-by', decale: -3600, urls: ['https://www.motionbuscard.org.cy/opendata/downloadfile?file=GTFS%5C6_google_transit.zip&rel=True'] },
+    { key: 'cy-5', name: 'Chypre · interurbain', offer: '', pays: 'CY', licence: 'cc-by', decale: -3600, urls: ['https://www.motionbuscard.org.cy/opendata/downloadfile?file=GTFS%5C5_google_transit.zip&rel=True'] },
+    { key: 'cy-2', name: 'Paphos', offer: '', pays: 'CY', licence: 'cc-by', decale: -3600, urls: ['https://www.motionbuscard.org.cy/opendata/downloadfile?file=GTFS%5C2_google_transit.zip&rel=True'] },
+    { key: 'cy-4', name: 'Famagouste', offer: '', pays: 'CY', licence: 'cc-by', decale: -3600, urls: ['https://www.motionbuscard.org.cy/opendata/downloadfile?file=GTFS%5C4_google_transit.zip&rel=True'] },
+    { key: 'cy-9', name: 'Nicosie', offer: '', pays: 'CY', licence: 'cc-by', decale: -3600, urls: ['https://www.motionbuscard.org.cy/opendata/downloadfile?file=GTFS%5C9_google_transit.zip&rel=True'] },
+    { key: 'cy-10', name: 'Larnaca', offer: '', pays: 'CY', licence: 'cc-by', decale: -3600, urls: ['https://www.motionbuscard.org.cy/opendata/downloadfile?file=GTFS%5C10_google_transit.zip&rel=True'] },
+    { key: 'cy-11', name: 'Aéroports de Chypre', offer: '', pays: 'CY', licence: 'cc-by', decale: -3600, urls: ['https://www.motionbuscard.org.cy/opendata/downloadfile?file=GTFS%5C11_google_transit.zip&rel=True'] },
     { key: 'cz-prague', name: 'PID · Prague', offer: 'PID', pays: 'CZ', licence: 'cc-by-4.0', decoupe: 1, urls: ['https://data.pid.cz/PID_GTFS.zip'] },
     { key: 'cz-brno', name: 'IDS JMK · Brno', offer: 'IDS JMK', pays: 'CZ', licence: 'cc-by-4.0', decoupe: 1, urls: ['https://www.arcgis.com/sharing/rest/content/items/379d2e9a7907460c8ca7fda1f3e84328/data'] },
     { key: 'sk-bratislava', name: 'DPB · Bratislava', offer: 'DPB', pays: 'SK', licence: 'cc-by-4.0', urls: ['https://www.arcgis.com/sharing/rest/content/items/aba12fd2cbac4843bc7406151bc66106/data'] },
@@ -709,6 +753,7 @@ const main = async () => {
     if (v.cle && !v.urls.length) { log('sans clé', v.key); continue; }
     let fait = false;
     if (v.ckan) try { const j = await (await fetch(v.ckan, { headers: UA })).json(); v.urls = ((j.result || j).resources || []).filter((r) => /gtfs[^/]*\.zip|\.zip/i.test(r.url || '') && (!j.result || /^GTFS/i.test(r.name || ''))).sort((a, b) => String(b.created_at || b.created).localeCompare(String(a.created_at || a.created))).slice(0, 3).map((r) => r.url); } catch (e) { v.urls = []; log('KO', v.key, e.message); }
+    if (v.slovaque) try { const j = await (await fetch('https://data.slovensko.sk/datasets/search', { method: 'POST', headers: { ...UA, 'Content-Type': 'application/json' }, body: JSON.stringify({ language: 'sk', page: 1, pageSize: 1, filters: { id: ['ebeeedf1-aca2-451a-bdc0-35d536714888'] }, requiredFacets: [] }) })).json(); v.urls = [j.items[0].distributions[0].downloadUrl]; } catch (e) { log('KO', v.key, 'catalogue slovaque', e.message); }
     if (v.source) try {
       let fichiers;
       if (v.source === 'tfl') fichiers = await tfl(log);
@@ -755,7 +800,7 @@ const main = async () => {
   } catch (e) { ko++; log('KO idfm-ferre ·', e.message); }
   if (!ONLY) await reprendre(nets, grid, VOISINS.map((v) => v.key), faits, vides);
   for (const [k, v] of Object.entries(grid)) writeFileSync(`${OUT}/g/${k}.json`, JSON.stringify(v));
-  writeFileSync(`${OUT}/networks.json`, JSON.stringify({ built: new Date().toISOString(), source: 'transport.data.gouv.fr', networks: nets }));
+  writeFileSync(`${OUT}/networks.json`, JSON.stringify({ built: new Date().toISOString(), id: CREE, source: 'transport.data.gouv.fr', networks: nets }));
   log(`Terminé : ${ok} réseaux, ${ko} en échec, ${total} horaires, ${Object.keys(grid).length} carreaux`);
 };
 main().catch((e) => { console.error(e); process.exit(1); });
