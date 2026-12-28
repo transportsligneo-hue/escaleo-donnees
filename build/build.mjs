@@ -400,6 +400,7 @@ async function buildNetwork(key, buf, info, grid, opts = {}) {
 
   // « Hauptbahnhof » tout court : on reprend le nom de la même gare écrit en entier (Nürnberg Hbf…)
   if (opts.op) { const G = keptStops.filter((s) => /.{3,} (Hbf|Hauptbahnhof)/.test(s[1])); for (const s of keptStops) if (/^(Hauptbahnhof|Hbf)$/.test(s[1])) { const q = G.find((x) => Math.abs(x[2] - s[2]) < 0.006 && Math.abs(x[3] - s[3]) < 0.009); if (q) s[1] = q[1]; } }
+  if (opts.op && !Object.keys(week).length && !Object.keys(dates).length) throw new Error('fichier périmé : plus aucun jour de service');
   const net = { v: 2, tz, routes, stops: keptStops, pats, shapes, segs, trips: tout, hs, cal: { w: week, d: dates } };
   if (opts.decoupe) return decouper(key, net, grid, rows, opts.decoupe);
   return ecrire(key, net, grid, rows);
@@ -742,7 +743,9 @@ const main = async () => {
     { key: 'pl-poznan', name: 'ZTM · Poznań', offer: 'ZTM Poznań', pays: 'PL', licence: 'open data', urls: ['https://www.ztm.poznan.pl/pl/dla-deweloperow/getGTFSFile'] },
     { key: 'pl-szczecin', name: 'ZDiTM · Szczecin', offer: 'ZDiTM', pays: 'PL', licence: 'cc0', urls: ['https://www.zditm.szczecin.pl/storage/gtfs/gtfs.zip'] },
     { key: 'si', name: 'Bus de Slovénie', offer: '', pays: 'SI', licence: 'cc-by-sa-4.0 DUJPP', decoupe: 1, sauf: /ljubljanski potni/i, urls: ['https://dujpp.si/gtfs/dujpp-ijpp.zip'] },
-    { key: 'it-bologne', name: 'TPER · Bologne', offer: 'TPER', pays: 'IT', licence: 'cc-by-3.0', urls: ['https://solweb.tper.it/web/tools/open-data/open-data-download.aspx?source=tper.it&filename=gommagtfsbo&version=' + new Date().toISOString().slice(0, 10).replace(/-/g, '') + '&format=zip', 'https://files.mobilitydatabase.org/mdb-3040/latest.zip'] },
+    { key: 'it-bologne', name: 'TPER · Bologne', offer: 'TPER', pays: 'IT', licence: 'cc-by-3.0', tper: 'gommagtfsbo' },
+    { key: 'it-bolognemex', name: 'Marconi Express · Bologne', offer: 'TPER', pays: 'IT', licence: 'cc-by-3.0', tper: 'gtfsmex' },
+    { key: 'it-ferrare', name: 'TPER · Ferrare', offer: 'TPER', pays: 'IT', licence: 'cc-by-3.0', tper: 'gommagtfsfe' },
     { key: 'si-ljubljana', name: 'LPP · Ljubljana', offer: 'LPP', pays: 'SI', licence: 'open data', urls: ['https://data.lpp.si/api/gtfs/feed.zip'] },
     { key: 'hr-zagreb', name: 'ZET · Zagreb', offer: 'ZET', pays: 'HR', licence: 'open data', urls: ['https://zet.hr/gtfs-scheduled/latest'] },
     { key: 'hr-trains', name: 'HŽ · trains de Croatie', offer: 'HŽ', pays: 'HR', licence: 'open data', urls: ['https://www.hzpp.hr/GTFS_files.zip'] },
@@ -754,6 +757,7 @@ const main = async () => {
     if (v.cle && !v.urls.length) { log('sans clé', v.key); continue; }
     let fait = false;
     if (v.ckan) try { const j = await (await fetch(v.ckan, { headers: UA })).json(); v.urls = ((j.result || j).resources || []).filter((r) => /gtfs[^/]*\.zip|\.zip/i.test(r.url || '') && (!j.result || /^GTFS/i.test(r.name || ''))).sort((a, b) => String(b.created_at || b.created).localeCompare(String(a.created_at || a.created))).slice(0, 3).map((r) => r.url); } catch (e) { v.urls = []; log('KO', v.key, e.message); }
+    if (v.tper) try { const u = 'https://solweb.tper.it/web/tools/open-data/open-data', h = await (await fetch(u + '-detail.aspx?source=tper.it&filename=' + v.tper, { headers: UA, signal: AbortSignal.timeout(60000) })).text(), n = [...h.matchAll(/version=(\d{8})/g)].map((m) => m[1]).sort().pop(); if (!n) throw new Error('version introuvable'); v.urls = [u + '-download.aspx?source=solweb.tper.it&filename=' + v.tper + '&version=' + n + '&format=zip']; } catch (e) { v.urls = []; log('KO', v.key, e.message); }
     if (v.slovaque) try { const j = await (await fetch('https://data.slovensko.sk/datasets/search', { method: 'POST', headers: { ...UA, 'Content-Type': 'application/json' }, body: JSON.stringify({ language: 'sk', page: 1, pageSize: 1, filters: { id: ['ebeeedf1-aca2-451a-bdc0-35d536714888'] }, requiredFacets: [] }) })).json(); v.urls = [j.items[0].distributions[0].downloadUrl]; } catch (e) { log('KO', v.key, 'catalogue slovaque', e.message); }
     if (v.source) try {
       let fichiers;
