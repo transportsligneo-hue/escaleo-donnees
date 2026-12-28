@@ -755,7 +755,7 @@ const main = async () => {
   for (const v of VOISINS) {
     if (ONLY && !ONLY.test('pays ' + v.key)) continue;
     if (v.cle && !v.urls.length) { log('sans clé', v.key); continue; }
-    let fait = false;
+    let fait = false, passager = 0;
     if (v.ckan) try { const j = await (await fetch(v.ckan, { headers: UA })).json(); v.urls = ((j.result || j).resources || []).filter((r) => /gtfs[^/]*\.zip|\.zip/i.test(r.url || '') && (!j.result || /^GTFS/i.test(r.name || ''))).sort((a, b) => String(b.created_at || b.created).localeCompare(String(a.created_at || a.created))).slice(0, 3).map((r) => r.url); } catch (e) { v.urls = []; log('KO', v.key, e.message); }
     if (v.tper) try { const u = 'https://solweb.tper.it/web/tools/open-data/open-data', h = await (await fetch(u + '-detail.aspx?source=tper.it&filename=' + v.tper, { headers: UA, signal: AbortSignal.timeout(60000) })).text(), n = [...h.matchAll(/version=(\d{8})/g)].map((m) => m[1]).sort().pop(); if (!n) throw new Error('version introuvable'); v.urls = [u + '-download.aspx?source=solweb.tper.it&filename=' + v.tper + '&version=' + n + '&format=zip']; } catch (e) { v.urls = []; log('KO', v.key, e.message); }
     if (v.slovaque) try { const j = await (await fetch('https://data.slovensko.sk/datasets/search', { method: 'POST', headers: { ...UA, 'Content-Type': 'application/json' }, body: JSON.stringify({ language: 'sk', page: 1, pageSize: 1, filters: { id: ['ebeeedf1-aca2-451a-bdc0-35d536714888'] }, requiredFacets: [] }) })).json(); v.urls = [j.items[0].distributions[0].downloadUrl]; } catch (e) { log('KO', v.key, 'catalogue slovaque', e.message); }
@@ -768,7 +768,9 @@ const main = async () => {
       nets.push({ key: v.key, name: v.name, offer: v.offer, scolaire: false, area: v.name, publisher: v.offer, licence: v.licence, page: '', resource: v.urls[0], ...(v.lib ? { lib: v.lib } : {}), rt: DIRECT[v.key] || [], rtTitles: [], pays: v.pays, ...st });
       log('OK', v.key, st.stops, 'arrêts', st.trips, 'courses');
     } catch (e) { log('KO', v.key, e.stack); }
-    else for (const u of v.urls) try {
+    // un serveur qui répond mal une fois : deuxième essai une minute plus tard
+    else for (const [tour, u] of [...v.urls.map((x) => [0, x]), ...v.urls.map((x) => [1, x])]) try {
+      if (tour) { if (!passager) break; if (passager === 1) { await new Promise((r) => setTimeout(r, 60000)); passager = 2; } }
       const res = await fetch(u, { headers: /nap\.transportes/.test(u) ? { ...UA, ApiKey: process.env.NAP_ES_KEY } : /tramalicante/.test(u) ? { 'User-Agent': 'Mozilla/5.0' } : UA, redirect: 'follow', signal: AbortSignal.timeout(900000) });
       if (!res.ok) throw new Error('HTTP ' + res.status);
       const buf = Buffer.from(await res.arrayBuffer());
@@ -779,7 +781,7 @@ const main = async () => {
       if (st.parts) for (const { key, rail, op, ...x } of st.parts) fiche(key, rail ? v.name + ' · trains' : op || v.name, rail ? '' : op || v.offer || '', x); else fiche(v.key, v.name, v.offer, st);
       log('OK', v.key, Math.round(buf.length / 1e6), 'Mo ·', st.stops, 'arrêts', st.trips, 'courses', st.rows, 'horaires', st.parts ? '· ' + st.parts.length + ' zones' : '', '·', v.cle ? '' : u);
       break;
-    } catch (e) { log('KO', v.key, v.cle ? '' : u, '·', v.cle ? String(e.message).replace(/https?:\S+/g, '') : e.message); }
+    } catch (e) { if (!passager && /zip invalide|fetch failed|HTTP (5|429)|timeout|aborted|terminated/i.test(e.message)) passager = 1; log('KO', v.key, v.cle ? '' : u, '·', v.cle ? String(e.message).replace(/https?:\S+/g, '') : e.message); }
     if (fait) faits.add(v.key); else ko++;
   }
   if (!ONLY || ONLY.test('idfm')) try { const n = await buildIdfm(grid); nets.push(n); log('OK idfm', n.stops, 'arrêts'); } catch (e) { log('KO idfm ·', e.message); }
