@@ -304,7 +304,7 @@ async function buildNetwork(key, buf, info, grid, opts = {}) {
   }
 
   // métros à fréquence (frequencies.txt) : une course type répétée toutes les n secondes
-  const freq = new Map(); if (opts.op) table(text(f['frequencies.txt']), (g) => { const a = sec(g('start_time')), b = sec(g('end_time')), h = +g('headway_secs'); if (a !== null && b > a && h >= 30) (freq.get(g('trip_id')) || freq.set(g('trip_id'), []).get(g('trip_id'))).push([a, b, h]); });
+  const freq = new Map(); table(text(f['frequencies.txt']), (g) => { const a = sec(g('start_time')), b = sec(g('end_time')), h = +g('headway_secs'); if (a !== null && b > a && h >= 30) (freq.get(g('trip_id')) || freq.set(g('trip_id'), []).get(g('trip_id'))).push([a, b, h]); });
 
   // horaires : regroupés par course
   let rows = 0;
@@ -313,11 +313,15 @@ async function buildNetwork(key, buf, info, grid, opts = {}) {
     const si = stopIdx.get(r[h.stop_id]); if (si === undefined) return;
     const dep = sec(r[h.departure_time]) ?? sec(r[h.arrival_time]);
     const seq = +r[h.stop_sequence];
+    // 1 = pas de montée, 2 = pas de descente, 4 = montée à réserver, 8 = descente à réserver
+    const pu = r[h.pickup_type], dr = r[h.drop_off_type], fl = (pu === '1' ? 1 : pu === '2' || pu === '3' ? 4 : 0) | (dr === '1' ? 2 : dr === '2' || dr === '3' ? 8 : 0);
+    if (fl) (trips[t].fl = trips[t].fl || new Map()).set(seq, fl);
     trips[t].st.push(seq, si, dep === null ? -1 : dep);
     rows++;
   });
 
   // parcours : même suite d'arrêts et mêmes temps de parcours (relatifs au départ)
+  let faux = 0, resa = 0, sens = 0;
   const patKey = new Map(), pats = [], tout = [], used = new Set(), patShape = [];
   for (const tr of trips) {
     const a = tr.st; if (a.length < 6) continue;
@@ -330,16 +334,24 @@ async function buildNetwork(key, buf, info, grid, opts = {}) {
       let q = i + 1; while (q < times.length && times[q] < 0) q++;
       times[i] = p >= 0 && q < times.length ? Math.round(times[p] + (times[q] - times[p]) * (i - p) / (q - p)) : p >= 0 ? times[p] : q < times.length ? times[q] : 0;
     }
-    if (opts.op && times.some((x, i) => i && x < times[i - 1])) continue; // horaire incohérent dans la source
+    if (times.some((x, i) => i && x < times[i - 1])) { faux++; continue; } // horaire incohérent dans la source
     const t0 = times[0] + (opts.decale || 0), off = times.map((x) => x - times[0]);
-    const k = tr.r + '|' + ids.join(',') + '|' + off.join(',');
+    let fl = '';
+    if (tr.fl) {
+      const F = ord.map((i) => tr.fl.get(a[i * 3]) || 0); F[F.length - 1] &= ~5; F[0] &= ~10;
+      if (F.some((x) => x & 12)) resa++; if (F.some((x) => x & 3)) sens++;
+      if (F.slice(0, -1).every((x) => x & 1)) continue; // course sans aucune montée possible
+      if (F.some((x) => x)) fl = F.map((x) => x.toString(16)).join('');
+    }
+    const k = tr.r + '|' + ids.join(',') + '|' + off.join(',') + (fl ? '|' + fl : '');
     let pi = patKey.get(k);
-    if (pi === undefined) { pi = pats.length; patKey.set(k, pi); pats.push([tr.r, ids, off]); patShape.push(tr.sh); }
+    if (pi === undefined) { pi = pats.length; patKey.set(k, pi); pats.push([tr.r, ids, off]); if (fl) pats[pi][6] = fl; patShape.push(tr.sh); }
     if (freq.has(tr.id)) for (const [a, b, h] of freq.get(tr.id)) for (let t = a; t < b; t += h) tout.push([pi, t + (opts.decale || 0), tr.s, tr.h, tr.id]);
     else tout.push([pi, t0, tr.s, tr.h, tr.id]);
     ids.forEach((i) => used.add(i));
     tr.st = null;
   }
+  if (faux || resa || sens) log('  ', key, '· horaires incohérents écartés', faux, '· courses à réserver', resa, '· arrêts à sens unique', sens);
   if (!tout.length) throw new Error('aucune course');
   // on ne garde que les arrêts desservis, renumérotés
   const remap = new Map(), keptStops = [];
@@ -407,6 +419,7 @@ function decouper(base, net, grid, rows, f = 1) {
     for (const pi of L) {
       const p = net.pats[pi], n = pats.length;
       pats.push([R.get(p[0], (i) => net.routes[i]), p[1].map((i) => S.get(i, (k) => net.stops[k])), p[2], p[3] >= 0 ? X.get(p[3], (i) => net.shapes[i]) : -1, ...(p[3] >= 0 ? [p[4]] : [])]);
+      if (p[6]) pats[n][6] = p[6];
       for (const t of par.get(pi) || []) trips.push([n, t[1], C.get(t[2], (i) => i), H.get(t[3], (i) => net.hs[i]), t[4]]);
     }
     if (trips.length < 20) continue;
@@ -704,6 +717,12 @@ const main = async () => {
     total += st.rows; ok++;
     nets.push({ key: 'idfm-ferre', name: 'Île-de-France Mobilités · métro, RER, Transilien, tram', offer: 'Île-de-France Mobilités', scolaire: false, area: 'Île-de-France', publisher: 'Île-de-France Mobilités', licence: d.licence || 'odc-odbl', page: d.page_url || '', resource: r.title || '', rt: [], rtTitles: [], ...st });
     log('OK idfm-ferre', st.stops, 'arrêts', st.trips, 'courses', st.rows, 'horaires');
+    // les bus d'Île-de-France, par zone d'une quinzaine de kilomètres : pour le trajet de porte à porte
+    try {
+      const sb = await buildNetwork('idfm-bus', buf, d, grid, { types: new Set([3, 6]), decoupe: .25, sansRails: 1 });
+      for (const { key, rail, op, ...x } of sb.parts) nets.push({ key, name: 'Île-de-France Mobilités · bus', offer: 'Île-de-France Mobilités', scolaire: false, area: 'Île-de-France', publisher: 'Île-de-France Mobilités', licence: d.licence || 'odc-odbl', page: d.page_url || '', resource: r.title || '', rt: [], rtTitles: [], ...x });
+      total += sb.rows; log('OK idfm-bus', sb.stops, 'arrêts', sb.trips, 'courses', sb.rows, 'horaires ·', sb.parts.length, 'zones');
+    } catch (e) { log('KO idfm-bus ·', e.message); }
   } catch (e) { ko++; log('KO idfm-ferre ·', e.message); }
   for (const [k, v] of Object.entries(grid)) writeFileSync(`${OUT}/g/${k}.json`, JSON.stringify(v));
   writeFileSync(`${OUT}/networks.json`, JSON.stringify({ built: new Date().toISOString(), source: 'transport.data.gouv.fr', networks: nets }));
