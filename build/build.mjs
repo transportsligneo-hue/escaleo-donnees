@@ -512,7 +512,7 @@ async function reprendre(nets, grid, pays, faits, vides) {
   for (const U of VEILLE) {
     let L; try { const r = await fetch(U + 'networks.json', { headers: UA, signal: AbortSignal.timeout(60000) }); if (!r.ok) continue; L = (await r.json()).networks; } catch { continue; }
     for (const n of L) {
-      if (la.has(n.key) || vides.has(n.key) || n.key === 'idfm') continue;
+      if (la.has(n.key) || vides.has(n.key) || n.key === 'idfm' || n.key === 'it-turin') continue;
       const b = base(n.key), idf = /^idfm-(ferre|bus)/.exec(n.key); if (b ? faits.has(b) : idf ? nets.some((x) => x.key.startsWith(idf[0])) : J.has(jeu(n.key))) continue;
       const depuis = n.repris || auj; if (new Date(auj) - new Date(depuis) > 10 * 864e5) continue;
       try {
@@ -723,7 +723,6 @@ const main = async () => {
     { key: 'al-tirana', name: 'Tirana', offer: 'Tirana Public Transport', pays: 'AL', licence: 'cc-by-sa-4.0', urls: ['https://files.mobilitydatabase.org/mdb-2345/latest.zip'] },
     { key: 'is-straeto', name: 'Strætó · Islande', offer: 'Strætó', pays: 'IS', licence: 'cc-by-4.0', decale: ETE() ? 7200 : 3600, urls: ['https://opendata.straeto.is/data/gtfs/gtfs.zip'] },
     { key: 'hr-rijeka', name: 'Autotrolej · Rijeka', offer: 'Autotrolej', pays: 'HR', licence: 'cc-by-4.0', urls: ['https://gitlab.com/api/v4/projects/vekejsn%2Fgtfs-generators/packages/generic/rijeka-gtfs/latest/autotrolej_gtfs.zip'] },
-    { key: 'it-turin', name: 'GTT · Turin', offer: 'GTT', pays: 'IT', licence: 'cc-by', urls: ['https://www.gtt.to.it/open_data/gtt_gtfs.zip'] },
     { key: 'it-catane', name: 'AMTS · Catane', offer: 'AMTS', pays: 'IT', licence: 'iodl-2.0', urls: ['https://www.amts.ct.it/GTFS/AMTCT.zip'] },
     { key: 'it-messine', name: 'ATM · Messine', offer: 'ATM Messina', pays: 'IT', licence: 'cc-by-4.0', urls: ['https://www.atmmessinaspa.it/GTFS/GTFS_ATM_SPA.zip'] },
     { key: 'cy-6', name: 'Limassol', offer: '', pays: 'CY', licence: 'cc-by', decale: -3600, urls: ['https://www.motionbuscard.org.cy/opendata/downloadfile?file=GTFS%5C6_google_transit.zip&rel=True'] },
@@ -742,6 +741,8 @@ const main = async () => {
     { key: 'pl-cracoviebus', name: 'Cracovie · bus', offer: 'MPK Kraków', pays: 'PL', licence: 'open data', urls: ['https://gtfs.ztp.krakow.pl/GTFS_KRK_A.zip'] },
     { key: 'pl-poznan', name: 'ZTM · Poznań', offer: 'ZTM Poznań', pays: 'PL', licence: 'open data', urls: ['https://www.ztm.poznan.pl/pl/dla-deweloperow/getGTFSFile'] },
     { key: 'pl-szczecin', name: 'ZDiTM · Szczecin', offer: 'ZDiTM', pays: 'PL', licence: 'cc0', urls: ['https://www.zditm.szczecin.pl/storage/gtfs/gtfs.zip'] },
+    { key: 'si', name: 'Bus de Slovénie', offer: '', pays: 'SI', licence: 'cc-by-sa-4.0 DUJPP', decoupe: 1, sauf: /ljubljanski potni/i, urls: ['https://dujpp.si/gtfs/dujpp-ijpp.zip'] },
+    { key: 'it-bologne', name: 'TPER · Bologne', offer: 'TPER', pays: 'IT', licence: 'cc-by-3.0', urls: ['https://solweb.tper.it/web/tools/open-data/open-data-download.aspx?source=tper.it&filename=gommagtfsbo&version=' + new Date().toISOString().slice(0, 10).replace(/-/g, '') + '&format=zip', 'https://files.mobilitydatabase.org/mdb-3040/latest.zip'] },
     { key: 'si-ljubljana', name: 'LPP · Ljubljana', offer: 'LPP', pays: 'SI', licence: 'open data', urls: ['https://data.lpp.si/api/gtfs/feed.zip'] },
     { key: 'hr-zagreb', name: 'ZET · Zagreb', offer: 'ZET', pays: 'HR', licence: 'open data', urls: ['https://zet.hr/gtfs-scheduled/latest'] },
     { key: 'hr-trains', name: 'HŽ · trains de Croatie', offer: 'HŽ', pays: 'HR', licence: 'open data', urls: ['https://www.hzpp.hr/GTFS_files.zip'] },
