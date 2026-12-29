@@ -1,0 +1,38 @@
+AD 11 bornes 61 stations
+AT 7006 bornes 3043 stations
+BE 5585 bornes 3136 stations
+BG 945 bornes 1972 stations
+CH 3932 bornes 3850 stations
+CZ 2613 bornes 3650 stations
+DE 42778 bornes 18262 stations
+DK 3301 bornes 2150 stations
+EE 538 bornes 519 stations
+ES 5595 bornes 11163 stations
+FI 1406 bornes 2245 stations
+GB 8290 bornes 8496 stations
+GR 4577 bornes 6161 stations
+HR 614 bornes 973 stations
+HU 1847 bornes 1846 stations
+IE 1113 bornes 1711 stations
+IT 8944 bornes 22924 stations
+LI 29 bornes 12 stations
+LT 455 bornes 772 stations
+LU 545 bornes 245 stations
+LV 434 bornes 619 stations
+MC 16 bornes 3 stations
+NL 21902 bornes 4278 stations
+NO 2842 bornes 2386 stations
+PL 3181 bornes 8839 stations
+PT 6748 bornes 3549 stations
+RO 768 bornes 3024 stations
+SE 3820 bornes 3434 stations
+SI 560 bornes 587 stations
+SK 991 bornes 1139 stations
+NL 74532 bornes officielles
+CH clés EVSEData {"EVSEData":[]}
+CH 0 bornes officielles
+KO CH trop peu → OpenStreetMap 3932
+DE 67775 bornes officielles [[9.6722,48.44942,22,10,0,8,0,"","smopi","Albstraße 15, Heroldstatt",0,"DE"],[9.66841,48.44607,22,3,0,8,0,"","Albwerk Elektro- und Kommunikationstechnik GmbH","Lange Str. 53, Heroldstatt",0,"DE"]]
+b 219013 en 2428 carreaux
+f 121049 en 2655 carreaux
+>austria/< >belgium/< >czech_republic/< >denmark/< >finland/< >france/< >germany/< >italy/< >netherlands/< >norway/< >poland/< >portugal/< >seas/< >slovakia/< >spain/< >sweden/< >switzerland/< >turkey/< >ukraine/< >united_kingdom/< >andorra-latest.osm.pbf< >austria-latest.osm.pbf< >belgium-latest.osm.pbf< >czech_republic-latest.osm.pbf< >denmark-latest.osm.pbf< >finland-latest.osm.pbf< >france-latest.osm.pbf< >germany-latest.osm.pbf< >gibraltar-latest.osm.pbf< >guernesey-latest.osm.pbf< >ireland-latest.osm.pbf< >italy-latest.osm.pbf< >jersey-latest.osm.pbf< >luxembourg-latest.osm.pbf< >monaco-latest.osm.pbf< >netherlands-latest.osm.pbf< >norway-latest.osm.pbf< >poland-latest.osm.pbf< >portugal-latest.osm.pbf< >san_marino-latest.osm.pbf< >slovakia-latest.osm.pbf< >spain-latest.osm.pbf< >sweden-latest.osm.pbf< >switzerland-latest.osm.pbf< >turkey-latest.osm.pbf< >ukraine-latest.osm.pbf< >united_kingdom-latest.osm.pbf< >vatican_city-latest.osm.pbf< 
