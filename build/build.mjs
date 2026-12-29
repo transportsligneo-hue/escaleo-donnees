@@ -6,6 +6,7 @@
 //   g/<lat>_<lon>.json        arrêts de France par carreau de 0,1° pour retrouver les arrêts proches
 import { inflateRawSync, createInflateRaw, gzipSync, gunzipSync } from 'node:zlib';
 import { netex, tfl } from './sources.mjs';
+import { gabarit } from './gabarit.mjs';
 import { writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { Readable } from 'node:stream';
 
@@ -815,6 +816,7 @@ const main = async () => {
     } catch (e) { log('KO idfm-bus ·', e.message); }
   } catch (e) { ko++; log('KO idfm-ferre ·', e.message); }
   if (!ONLY) await reprendre(nets, grid, VOISINS.map((v) => v.key), faits, vides);
+  if (!ONLY || ONLY.test('gabarit')) await gabarit(OUT, log).catch((e) => log('KO gabarit ·', e.message));
   for (const [k, v] of Object.entries(grid)) writeFileSync(`${OUT}/g/${k}.json`, JSON.stringify(v));
   writeFileSync(`${OUT}/networks.json`, JSON.stringify({ built: new Date().toISOString(), id: CREE, source: 'transport.data.gouv.fr', networks: nets }));
   log(`Terminé : ${ok} réseaux, ${ko} en échec, ${total} horaires, ${Object.keys(grid).length} carreaux`);
