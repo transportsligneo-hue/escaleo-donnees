@@ -1,0 +1,26 @@
+name: Essai Europe
+on:
+  push:
+    branches: [essai-europe]
+permissions:
+  contents: write
+jobs:
+  essai:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq osmium-tool
+      - run: |
+          mkdir -p /tmp/s; df -h /tmp | tail -1
+          for p in france monaco spain portugal italy germany great-britain ireland-and-northern-ireland belgium netherlands luxembourg switzerland liechtenstein austria poland czech-republic slovakia hungary slovenia croatia bosnia-herzegovina serbia montenegro albania macedonia kosovo greece bulgaria romania denmark sweden norway finland iceland estonia latvia lithuania malta cyprus andorra; do
+            curl -fsSL --retry 3 -o /tmp/x.pbf "https://download.geofabrik.de/europe/$p-latest.osm.pbf" || { echo "KO $p"; continue; }
+            osmium tags-filter -O /tmp/x.pbf nwr/tourism=hotel,motel,hostel,guest_house,apartment,chalet -o /tmp/f.pbf && osmium export -O /tmp/f.pbf -f geojsonseq -o /tmp/s/$p.geojsonseq; rm -f /tmp/x.pbf; echo "OK $p $(wc -l < /tmp/s/$p.geojsonseq)"
+          done
+          node --max-old-space-size=6000 sejour/hotels.mjs
+          cd sortie && echo "Hébergements d'Europe. © les contributeurs d'OpenStreetMap, licence ODbL." > README.md
+          git init -q -b sejour && git config user.name escaleo-bot && git config user.email escaleo-bot@users.noreply.github.com
+          git add -A && git commit -qm "Hébergements du $(date -u +%Y-%m-%d)" && git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" sejour
