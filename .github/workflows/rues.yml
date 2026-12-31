@@ -1,0 +1,40 @@
+name: Rues de quatre villes (OpenStreetMap), une seule fois
+on:
+  push:
+    branches: [essai-rues]
+permissions:
+  contents: write
+jobs:
+  ville:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - { n: tours, u: europe/france/centre, f: france/centre/indre_et_loire, b: '0.655,47.375,0.725,47.425' }
+          - { n: paris, u: europe/france/ile-de-france, f: france/ile_de_france/paris, b: '2.255,48.853,2.345,48.887' }
+          - { n: marseille, u: europe/france/provence-alpes-cote-d-azur, f: france/provence_alpes_cote_d_azur/bouches_du_rhone, b: '5.352,43.283,5.402,43.325' }
+          - { n: madrid, u: europe/spain/madrid, f: spain/madrid, b: '-3.72,40.405,-3.655,40.442' }
+    steps:
+      - run: |
+          sudo apt-get update -qq && sudo apt-get install -yqq osmium-tool
+          curl -fL --retry 2 -sS -o c.pbf https://download.openstreetmap.fr/extracts/europe/${{ matrix.f }}-latest.osm.pbf || curl -fL --retry 2 -sS -o c.pbf https://download.geofabrik.de/${{ matrix.u }}-latest.osm.pbf
+          osmium extract -s smart --no-progress -b=${{ matrix.b }} -O -o e.pbf c.pbf
+          osmium tags-filter --no-progress -O -o f.pbf e.pbf nwr/building nwr/building:part w/highway nwr/natural=water,wood,scrub,tree,tree_row nwr/water nwr/waterway=riverbank,river nwr/leisure=park,garden nwr/landuse=grass,forest nwr/man_made nwr/railway=rail,tram
+          osmium export --no-progress -O -f geojsonseq -x print_record_separator=false -o ${{ matrix.n }}.seq f.pbf
+          gzip -9 ${{ matrix.n }}.seq; ls -la *.gz
+      - uses: actions/upload-artifact@v4
+        with: { name: 'r-${{ matrix.n }}', path: '*.seq.gz', retention-days: 1 }
+  publier:
+    needs: ville
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { pattern: 'r-*', path: s, merge-multiple: true }
+      - run: |
+          cd s; ls -la; echo "Rues et immeubles, © les contributeurs d'OpenStreetMap, licence ODbL (openstreetmap.org/copyright)." > README.md
+          git init -q -b rues; git config user.name escaleo-bot; git config user.email escaleo-bot@users.noreply.github.com
+          git add -A; git commit -qm "Rues"; git push "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" rues
