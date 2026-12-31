@@ -6,37 +6,59 @@ on:
 permissions:
   contents: read
 jobs:
-  essai:
+  pays:
     runs-on: ubuntu-latest
-    timeout-minutes: 300
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        p: [albania, austria, belgium, bosnia-herzegovina, bulgaria, croatia, czech-republic, denmark, estonia, finland, france, germany, great-britain, greece, hungary, ireland-and-northern-ireland, italy, latvia, lithuania, luxembourg, macedonia, montenegro, netherlands, norway, poland, portugal, romania, serbia, slovakia, slovenia, spain, sweden, switzerland]
+    steps:
+      - name: Voies du pays
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -yqq osmium-tool
+          curl -fL --retry 4 --retry-all-errors -sS -w '%{size_download} octets, %{time_total} s\n' -o c.pbf https://download.geofabrik.de/europe/${{ matrix.p }}-latest.osm.pbf
+          osmium tags-filter --no-progress -O -o f.pbf c.pbf w/railway=rail,light_rail,subway,tram,narrow_gauge,funicular
+          rm c.pbf
+          osmium export --no-progress -O -f geojsonseq --geometry-types=linestring -o ${{ matrix.p }}.seq f.pbf
+          gzip ${{ matrix.p }}.seq; ls -la *.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: voies-${{ matrix.p }}
+          path: '*.seq.gz'
+          retention-days: 2
+  essai:
+    needs: pays
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - id: voies
-        uses: actions/cache@v4
+      - uses: actions/download-artifact@v4
         with:
-          path: /tmp/rails
-          key: rails-${{ hashFiles('rails/**') }}-1
-      - name: Voies d'OpenStreetMap
-        if: steps.voies.outputs.cache-hit != 'true'
+          pattern: voies-*
+          path: /tmp/l
+          merge-multiple: true
+      - name: Carreaux
         run: |
-          sudo apt-get update -qq && sudo apt-get install -yqq osmium-tool
-          mkdir -p /tmp/l /tmp/w && cd /tmp/w
-          for p in belgium italy germany spain great-britain poland netherlands luxembourg france/rhone-alpes; do
-            n=$(basename $p); curl -fsSL --retry 3 -o c.pbf https://download.geofabrik.de/europe/$p-latest.osm.pbf || { echo "manque $p"; continue; }
-            osmium tags-filter -O -o f.pbf c.pbf w/railway=rail,light_rail,subway,tram,narrow_gauge,funicular
-            osmium export -O -f geojsonseq --geometry-types=linestring -o /tmp/l/$n.seq f.pbf; rm -f c.pbf f.pbf; ls -la /tmp/l/$n.seq
-          done
-          mkdir -p /tmp/rails && cd /tmp/rails && NODE_OPTIONS=--max-old-space-size=13000 node $GITHUB_WORKSPACE/rails/carreaux.mjs /tmp/l && mv sortie/v v && rmdir sortie && du -sh v
+          gunzip /tmp/l/*.gz; ls -la /tmp/l
+          mkdir -p /tmp/rails && cd /tmp/rails && NODE_OPTIONS=--max-old-space-size=13000 node $GITHUB_WORKSPACE/rails/carreaux.mjs /tmp/l && mv sortie/v v && du -sh v
+      - uses: actions/upload-artifact@v4
+        with:
+          name: carreaux
+          path: /tmp/rails/v
+          retention-days: 7
       - name: Horaires de test
         env:
           NODE_OPTIONS: --max-old-space-size=13000
           RAIL_EU: /tmp/rails
           ONLY: '^pays (be-sncb|it-trenitalia|it-italo|de-rv|de-fv|de|gb-tfl|es-cercanias|es-renfe)$|sytral|tcl'
           NAP_ES_KEY: ${{ secrets.NAP_ES_KEY }}
-        run: node build/build.mjs 2>&1 | tee journal.txt
+        run: set -o pipefail; node build/build.mjs 2>&1 | tee journal.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
