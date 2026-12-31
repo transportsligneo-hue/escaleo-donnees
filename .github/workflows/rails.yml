@@ -2,7 +2,7 @@ name: Voies ferrées d'Europe (OpenStreetMap)
 # Une réserve de voies par pays sur la branche « rails », rafraîchie une fois par mois. Le calcul de nuit la lit pour recaler les trains, métros et trams sans tracé.
 on:
   push:
-    branches: [main, essai-rails]
+    branches: [main]
     paths: ['.github/workflows/rails.yml']
   schedule:
     - cron: '23 2 3 * *'

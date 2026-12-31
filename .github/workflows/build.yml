@@ -30,10 +30,19 @@ jobs:
             curl -fsSL --retry 3 --max-time 600 -o /tmp/rail.geojson "$u" && break
           done
           ls -la /tmp/rail.geojson && head -c 300 /tmp/rail.geojson
+      - name: Voies d'Europe (OpenStreetMap, réserve de la branche rails)
+        continue-on-error: true
+        timeout-minutes: 15
+        run: |
+          git clone -q --depth 1 -b rails https://github.com/${{ github.repository }}.git /tmp/pays
+          mkdir -p /tmp/seq /tmp/rails && mv /tmp/pays/*.gz /tmp/seq/ && gunzip /tmp/seq/*.gz
+          cd /tmp/rails && NODE_OPTIONS=--max-old-space-size=12000 node $GITHUB_WORKSPACE/rails/carreaux.mjs /tmp/seq && mv sortie/v v
+          rm -rf /tmp/pays /tmp/seq; ls v | wc -l
       - name: Préparer les horaires
         env:
           NODE_OPTIONS: --max-old-space-size=13000
           RAIL_FILE: /tmp/rail.geojson
+          RAIL_EU: /tmp/rails
           ONLY: ${{ github.event.inputs.only }}
           TMB_APP_ID: ${{ secrets.TMB_APP_ID }}
           TMB_APP_KEY: ${{ secrets.TMB_APP_KEY }}
