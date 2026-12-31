@@ -13,6 +13,7 @@ import { Readable } from 'node:stream';
 const ETE = () => { const d = new Date(), h = Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Paris', hour: '2-digit', hourCycle: 'h23' }).format(d)); return (h - d.getUTCHours() + 24) % 24 === 2; }; // l'Islande ne change pas d'heure
 const OUT = process.env.OUT || 'out';
 const MAX_ZIP = Number(process.env.MAX_ZIP_MB || 200) * 1e6;
+import { recolle } from './rails.mjs';
 const ONLY = process.env.ONLY ? new RegExp(process.env.ONLY, 'i') : null; // pour tester un seul réseau
 const UA = { 'User-Agent': 'Escaleo-donnees/1.0 (+https://github.com/transportsligneo-hue/escaleo-donnees)' };
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
@@ -210,7 +211,7 @@ async function snapRail(pats, routes, stops, shapes, segs) {
   // tronçons entre deux gares partagés par tous les trains qui y passent (évite de répéter le même tracé des milliers de fois)
   const segIdx = new Map();
   const segId = (key, pts) => { let i = segIdx.get(key); if (i === undefined) { i = segs.length; segIdx.set(key, i); segs.push(simplify(pts.map((c) => [+c[0].toFixed(5), +c[1].toFixed(5)]), 4)); } return i; };
-  const todo = pats.map((p, i) => i).filter((i) => { if (!(pats[i][3] === undefined || pats[i][3] < 0)) return false; const t = routes[pats[i][0]][4]; return [0, 1, 2, 5, 7, 12].includes(t) || (t >= 100 && t <= 117) || (t >= 400 && t <= 405) || (t >= 900 && t <= 906); });
+  const todo = pats.map((p, i) => i).filter((i) => { if (pats[i][3] === -2 || !(pats[i][3] === undefined || pats[i][3] < 0)) return false; const t = routes[pats[i][0]][4]; return [0, 1, 2, 5, 7, 12].includes(t) || (t >= 100 && t <= 117) || (t >= 400 && t <= 405) || (t >= 900 && t <= 906); });
   if (!todo.length) return;
   let ok = 0;
   for (const pi of todo) {
@@ -395,6 +396,8 @@ async function buildNetwork(key, buf, info, grid, opts = {}) {
     pats[pi][3] = si; pats[pi][4] = sd;
   }
   const segs = [];
+  // les métros et trams partout, et les trains hors de France, sur les voies d'OpenStreetMap
+  try { recolle(pats, routes, stops, segs, simplify, log, key, opts.sansRails ? null : ['metro', 'tram']); } catch (e) { log('voies', key, e.message); }
   if (!opts.sansRails) try { await snapRail(pats, routes, stops, shapes, segs); } catch (e) { log('rails', key, e.message); }
   for (const p of pats) p[1] = p[1].map((i) => remap.get(i));
   tout.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
@@ -418,10 +421,10 @@ function decouper(base, net, grid, rows, f = 1) {
   const out = [];
   for (const [z, L] of G) {
     const idx = () => { const m = new Map(), l = []; return { l, get: (i, f) => { let k = m.get(i); if (k === undefined) { k = l.length; m.set(i, k); l.push(f(i)); } return k; } }; };
-    const S = idx(), R = idx(), H = idx(), C = idx(), X = idx(), pats = [], trips = [];
+    const S = idx(), R = idx(), H = idx(), C = idx(), X = idx(), SG = idx(), pats = [], trips = [];
     for (const pi of L) {
       const p = net.pats[pi], n = pats.length;
-      pats.push([R.get(p[0], (i) => net.routes[i]), p[1].map((i) => S.get(i, (k) => net.stops[k])), p[2], p[3] >= 0 ? X.get(p[3], (i) => net.shapes[i]) : -1, ...(p[3] >= 0 ? [p[4]] : [])]);
+      pats.push([R.get(p[0], (i) => net.routes[i]), p[1].map((i) => S.get(i, (k) => net.stops[k])), p[2], p[3] >= 0 ? X.get(p[3], (i) => net.shapes[i]) : p[3] === -2 ? -2 : -1, ...(p[3] >= 0 ? [p[4]] : p[3] === -2 ? [p[4], p[5].map((i) => SG.get(i, (k) => net.segs[k]))] : [])]);
       if (p[6]) pats[n][6] = p[6];
       for (const t of par.get(pi) || []) trips.push([n, t[1], C.get(t[2], (i) => i), H.get(t[3], (i) => net.hs[i]), t[4]]);
     }
@@ -429,7 +432,7 @@ function decouper(base, net, grid, rows, f = 1) {
     const w = {}, d = {}; C.l.forEach((o, i) => { if (net.cal.w[o]) w[i] = net.cal.w[o]; });
     const inv = new Map(C.l.map((o, i) => [o, i])); for (const [day, m] of Object.entries(net.cal.d)) for (const [o, v] of Object.entries(m)) { const i = inv.get(+o); if (i !== undefined) (d[day] = d[day] || {})[i] = v; }
     const cp = {}; for (const r of R.l) cp[r[5] || ''] = (cp[r[5] || ''] || 0) + 1;
-    out.push({ key: base + '-' + z, rail: z === 'rail', op: (Object.entries(cp).sort((a, b) => b[1] - a[1])[0] || [''])[0], ...ecrire(base + '-' + z, { v: 2, tz: net.tz, routes: R.l, stops: S.l, pats, shapes: X.l, segs: [], trips, hs: H.l, cal: { w, d } }, grid, 0) });
+    out.push({ key: base + '-' + z, rail: z === 'rail', op: (Object.entries(cp).sort((a, b) => b[1] - a[1])[0] || [''])[0], ...ecrire(base + '-' + z, { v: 2, tz: net.tz, routes: R.l, stops: S.l, pats, shapes: X.l, segs: SG.l, trips, hs: H.l, cal: { w, d } }, grid, 0) });
   }
   return { parts: out, trips: net.trips.length, stops: net.stops.length, rows };
 }
