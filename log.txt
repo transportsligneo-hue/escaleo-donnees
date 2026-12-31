@@ -1,0 +1,8 @@
+03:42:27 Liste des jeux de données…
+03:42:29 491 noms commerciaux
+03:42:29 499 jeux de transport public
+03:42:44 OK si-trains 50 Mo · 9363 arrêts 22240 courses 414499 horaires  · https://dujpp.si/gtfs/dujpp-ijpp.zip
+03:42:58 OK si 50 Mo · 9135 arrêts 21438 courses 399245 horaires · 14 zones · https://dujpp.si/gtfs/dujpp-ijpp.zip
+03:42:59 KO it-bologne https://solweb.tper.it/web/tools/open-data/open-data-download.aspx?source=tper.it&filename=gommagtfsbo&version=20261231&format=zip · zip invalide
+03:43:04 OK it-bologne 10 Mo · 6501 arrêts 25972 courses 784728 horaires  · https://files.mobilitydatabase.org/mdb-3040/latest.zip
+03:43:04 Terminé : 3 réseaux, 0 en échec, 1598472 horaires, 340 carreaux
