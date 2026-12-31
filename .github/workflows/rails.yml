@@ -1,0 +1,69 @@
+name: Voies ferrées d'Europe (OpenStreetMap)
+# Une réserve de voies par pays sur la branche « rails », rafraîchie une fois par mois. Le calcul de nuit la lit pour recaler les trains, métros et trams sans tracé.
+on:
+  push:
+    branches: [main, essai-rails]
+    paths: ['.github/workflows/rails.yml']
+  schedule:
+    - cron: '23 2 3 * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: rails
+jobs:
+  liste:
+    runs-on: ubuntu-latest
+    outputs:
+      pays: ${{ steps.l.outputs.pays }}
+    steps:
+      - id: l
+        run: |
+          TOUS="albania austria belgium bosnia-herzegovina bulgaria croatia czech-republic denmark estonia finland france germany great-britain greece hungary ireland-and-northern-ireland italy latvia lithuania luxembourg macedonia montenegro netherlands norway poland portugal romania serbia slovakia slovenia spain sweden switzerland"
+          LA=""; [ "${{ github.event_name }}" = push ] && LA=$(git clone -q --depth 1 -b rails https://github.com/${{ github.repository }}.git r 2>/dev/null && ls r)
+          L=""; for p in $TOUS; do echo "$LA" | grep -qx "$p.seq.gz" || L="$L $p"; done
+          echo "pays=$(echo $L | jq -Rc 'split(" ")|map(select(.!=""))')" | tee -a $GITHUB_OUTPUT
+  pays:
+    needs: liste
+    if: needs.liste.outputs.pays != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        p: ${{ fromJSON(needs.liste.outputs.pays) }}
+    steps:
+      - name: Voies du pays
+        env:
+          P: ${{ matrix.p }}
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -yqq osmium-tool
+          case $P in france|italy|poland) F=$P;; czech-republic) F=czech_republic;; great-britain) F=united_kingdom;; *) F="";; esac
+          curl -fL --retry 2 --retry-delay 30 --retry-all-errors -sS -o c.pbf https://download.geofabrik.de/europe/$P-latest.osm.pbf \
+            || { [ -n "$F" ] && curl -fL --retry 2 --retry-delay 30 -sS -o c.pbf https://download.openstreetmap.fr/extracts/europe/$F-latest.osm.pbf; }
+          osmium tags-filter --no-progress -O -o f.pbf c.pbf w/railway=rail,light_rail,subway,tram,narrow_gauge,funicular
+          rm c.pbf
+          osmium export --no-progress -O -f geojsonseq --geometry-types=linestring -o $P.seq f.pbf
+          gzip -9 $P.seq; ls -la *.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: voies-${{ matrix.p }}
+          path: '*.seq.gz'
+          retention-days: 2
+  publier:
+    needs: pays
+    if: ${{ !cancelled() && needs.pays.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: voies-*
+          path: neuf
+          merge-multiple: true
+      - run: |
+          mkdir s; git clone -q --depth 1 -b rails https://github.com/${{ github.repository }}.git a && cp a/*.gz s/ || true
+          cp neuf/*.gz s/; cd s; ls -la
+          echo "Voies ferrées par pays, © les contributeurs d'OpenStreetMap, licence ODbL (openstreetmap.org/copyright)." > README.md
+          git init -q -b rails; git config user.name escaleo-bot; git config user.email escaleo-bot@users.noreply.github.com
+          git add -A; git commit -qm "Voies du $(date -u +%Y-%m-%d)"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" rails
