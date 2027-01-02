@@ -1,0 +1,1 @@
+Données générées automatiquement depuis transport.data.gouv.fr et les portails officiels des pays voisins (gtfs.de, data.gtfs.be, ovapi, opentransportdata.swiss, Renfe, CRTM, ATM, Roma Mobilità, Wiener Linien, Carris). Voir networks.json pour les licences et éditeurs de chaque réseau.
